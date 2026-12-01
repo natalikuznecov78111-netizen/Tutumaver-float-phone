@@ -49,6 +49,7 @@ import { ConfirmDialog, Toggle } from "@/components/ui";
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
 import { CheckPhoneAssetsPage } from "@/components/checkphone/checkphone-assets-page";
 import { CheckPhoneBilibiliPage } from "@/components/checkphone/checkphone-bilibili-page";
+import { CheckPhoneBrowserPage } from "@/components/checkphone/checkphone-browser-page";
 import { CheckPhoneChatPage } from "@/components/checkphone/checkphone-chat-page";
 import { CheckPhoneDoubanPage } from "@/components/checkphone/checkphone-douban-page";
 import { CheckPhoneDouyinPage } from "@/components/checkphone/checkphone-douyin-page";
@@ -67,6 +68,7 @@ import { CheckPhoneTelegramPage } from "@/components/checkphone/checkphone-teleg
 import { CheckPhoneTakeoutPage } from "@/components/checkphone/checkphone-takeout-page";
 import { CheckPhoneWeiboPage } from "@/components/checkphone/checkphone-weibo-page";
 import { CheckPhoneXiaohongshuPage } from "@/components/checkphone/checkphone-xiaohongshu-page";
+import { CheckPhoneYoutubePage } from "@/components/checkphone/checkphone-youtube-page";
 import { CheckPhoneXPage } from "@/components/checkphone/checkphone-x-page";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
@@ -121,6 +123,7 @@ const CHECKPHONE_EMBEDDED_APP_IDS = [
   "shopping",
   "assets",
   "photos",
+  "browser",
   "messages",
   "music",
   "reading",
@@ -133,6 +136,7 @@ const CHECKPHONE_EMBEDDED_APP_IDS = [
   "steam",
   "x",
   "reddit",
+  "youtube",
   "instagram",
   "bilibili",
   "douban",
@@ -173,6 +177,11 @@ const IconSolidPhotos = ({ size = 32 }: { size?: number | string }) => (
     <path d="M3 6.75A3.75 3.75 0 016.75 3h10.5A3.75 3.75 0 0121 6.75v10.5A3.75 3.75 0 0117.25 21H6.75A3.75 3.75 0 013 17.25V6.75zM17.25 18a2.25 2.25 0 002.25-2.25V12.6l-2.48-2.48a1.5 1.5 0 00-2.12 0L9.12 15.9l-1.4-1.4a1.5 1.5 0 00-2.12 0L4.5 15.6v1.65A2.25 2.25 0 006.75 18h10.5z" />
   </svg>
 );
+const IconSolidBrowser = ({ size = 32 }: { size?: number | string }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+    <path d="M12 2A10 10 0 1022 12 10 10 0 0012 2zm2.14 12.82l-5.6 1.83a.47.47 0 01-.6-.6l1.83-5.6a1 1 0 01.5-.5l5.6-1.83a.47.47 0 01.6.6l-1.83 5.6a1 1 0 01-.5.5zM12 10.5a1.5 1.5 0 100 3 1.5 1.5 0 000-3z" />
+  </svg>
+);
 const IconSolidMessages = ({ size = 32 }: { size?: number | string }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
     <path fillRule="evenodd" d="M5.337 21.718a6.707 6.707 0 0 1-.533-.074.75.75 0 0 1-.44-1.223 3.73 3.73 0 0 0 .814-1.686c.023-.115-.022-.317-.254-.543C3.274 16.587 2.25 14.41 2.25 12c0-5.03 4.428-9 9.75-9s9.75 3.97 9.75 9c0 5.03-4.428 9-9.75 9-.833 0-1.643-.097-2.417-.279a6.721 6.721 0 0 1-4.246.997ZM7.5 12a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM11 12a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0ZM14.5 12a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0Z" clipRule="evenodd" />
@@ -190,6 +199,12 @@ const IconSolidBook = ({ size = 32 }: { size?: number | string }) => (
     <path d="M11.25 4.533A9.707 9.707 0 006 3a9.735 9.735 0 00-3.25.555.75.75 0 00-.5.707v14.25a.75.75 0 001 .707A8.237 8.237 0 016 18.75c1.995 0 3.823.707 5.25 1.886V4.533zM12.75 20.636A8.214 8.214 0 0118 18.75c.966 0 1.89.166 2.75.47a.75.75 0 001-.708V4.262a.75.75 0 00-.5-.707A9.735 9.735 0 0018 3a9.707 9.707 0 00-5.25 1.533v16.103z" />
   </svg>
 );
+const IconSolidYoutube = ({ size = 32 }: { size?: number | string }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+    <path fillRule="evenodd" d="M2.25 12c0-5.385 4.365-9.75 9.75-9.75s9.75 4.365 9.75 9.75-4.365 9.75-9.75 9.75S2.25 17.385 2.25 12zm14.024-.983a1.125 1.125 0 010 1.966l-5.603 3.113A1.125 1.125 0 019 15.113V8.887c0-.857.921-1.4 1.671-.983l5.603 3.113z" clipRule="evenodd" />
+  </svg>
+);
+
 const IconSolidMusic = ({ size = 32 }: { size?: number | string }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
     <path fillRule="evenodd" d="M19.364 3.208a.75.75 0 00-.916-.145l-9 4.09A.75.75 0 009 7.844v8.283a3.5 3.5 0 101.5 2.873v-7.14l7.5-3.41v5.127a3.5 3.5 0 101.5 2.873V3.75a.75.75 0 00-.136-.542z" clipRule="evenodd" />
@@ -243,6 +258,7 @@ function AppGlyph({ appId, size = 26, strokeWidth = 1.5 }: { appId: CheckPhoneAp
   switch (appId) {
     case "phone": return <IconSolidPhone size={size} />;
     case "messages": return <IconSolidMessages size={size} />;
+    case "browser": return <IconSolidBrowser size={size} />;
     case "photos": return <IconSolidPhotos size={size} />;
     case "chat": return <IconSolidChat size={size} />;
     case "shopping": return <IconSolidShop size={size} />;
@@ -257,6 +273,7 @@ function AppGlyph({ appId, size = 26, strokeWidth = 1.5 }: { appId: CheckPhoneAp
     case "music": return <IconSolidMusic size={size} />;
     case "x": return <IconSolidX size={size} />;
     case "reddit": return <IconSolidGlobe size={size} />;
+    case "youtube": return <IconSolidYoutube size={size} />;
     case "bilibili": return <IconSolidTv size={size} />;
     case "instagram": return <IconSolidCamera size={size} />;
     case "telegram": return <IconSolidSend size={size} />;
@@ -271,7 +288,7 @@ function getAppIconClass(appId: CheckPhoneAppId, isDock = false) {
   // Interspersed distribution to ensure grey icons don't cluster in one column
   const midGreyApps: string[] = ["photos", "weibo", "steam", "telegram", "reddit"];
   const lightGreyApps: string[] = ["messages", "bilibili", "xiaohongshu", "email", "instagram"];
-  const whiteApps: string[] = ["douyin", "reading", "notes", "shopping", "assets"];
+  const whiteApps: string[] = ["browser", "douyin", "reading", "notes", "shopping", "assets", "youtube"];
 
   if (midGreyApps.includes(appId)) return `${baseClass} cp-app-icon--mid-grey`;
   if (lightGreyApps.includes(appId)) return `${baseClass} cp-app-icon--light-grey`;
@@ -510,6 +527,8 @@ export function CheckPhoneApp({ onClose }: CheckPhoneAppProps) {
         return <CheckPhoneAssetsPage character={activeCharacter} onBack={closeSelectedApp} />;
       case "photos":
         return <CheckPhonePhotosPage character={activeCharacter} onBack={closeSelectedApp} />;
+      case "browser":
+        return <CheckPhoneBrowserPage character={activeCharacter} onBack={closeSelectedApp} />;
       case "messages":
         return <CheckPhoneMessagesPage character={activeCharacter} onBack={closeSelectedApp} />;
       case "music":
@@ -532,6 +551,8 @@ export function CheckPhoneApp({ onClose }: CheckPhoneAppProps) {
         return <CheckPhoneSteamPage character={activeCharacter} onBack={closeSelectedApp} />;
       case "x":
         return <CheckPhoneXPage character={activeCharacter} onBack={closeSelectedApp} />;
+      case "youtube":
+        return <CheckPhoneYoutubePage character={activeCharacter} onBack={closeSelectedApp} />;
       case "reddit":
         return <CheckPhoneRedditPage character={activeCharacter} onBack={closeSelectedApp} />;
       case "instagram":

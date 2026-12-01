@@ -1772,9 +1772,11 @@
   flex-direction: column;
   overflow: hidden;
   color: var(--c-text-title);
-  background: color-mix(in srgb, var(--c-card) 88%, rgba(255,255,255,0.76));
-  backdrop-filter: blur(26px) saturate(1.18);
-  -webkit-backdrop-filter: blur(26px) saturate(1.18);
+  /* Keep the themed surface opaque, even when a custom theme uses alpha colors. */
+  background: #F1F2F6;
+  background: linear-gradient(var(--c-page-body-bg, var(--c-input, #F1F2F6)), var(--c-page-body-bg, var(--c-input, #F1F2F6))), Canvas;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-radius: 24px;
   box-shadow:
     0 16px 48px rgba(31, 54, 87, 0.14),
@@ -2067,16 +2069,18 @@
   left: 8px;
   right: 8px;
   top: 64px;
-  bottom: 40px;
+  bottom: 72px;
   z-index: 99999;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border-radius: 16px;
   border: 1px solid rgba(255,255,255,0.2);
-  background: color-mix(in srgb, var(--c-card, var(--c-input)) 78%, transparent);
-  backdrop-filter: blur(28px) saturate(170%);
-  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  /* Keep the themed surface opaque, even when a custom theme uses alpha colors. */
+  background: #F1F2F6;
+  background: linear-gradient(var(--c-page-body-bg, var(--c-input, #F1F2F6)), var(--c-page-body-bg, var(--c-input, #F1F2F6))), Canvas;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow:
     0 12px 40px rgba(0,0,0,0.12),
     0 2px 8px rgba(0,0,0,0.06);
@@ -6036,3 +6040,149 @@
 }
 .modal-overlay:not(.modal-overlay-bottom) > .modal-sheet > .modal-body {min-height:0;overflow-y:auto}
 .modal-overlay:not(.modal-overlay-bottom) > .modal-sheet {animation:modalFadeIn .18s ease-out}
+
+/* 053 UI follow-up: all independent App binding entries use one neutral palette.
+   Desktop app theme colors and uploaded icon artwork must not recolor the grid. */
+.binding-app-grid .binding-app-card { --binding-accent: var(--c-text-secondary, #747b79) !important; }
+.binding-app-grid .binding-app-icon { color: var(--c-text-secondary, #747b79); background: var(--c-page-body-bg); }
+.binding-app-grid .binding-app-icon-glyph { --c-desktop-icon: var(--c-text-secondary, #747b79) !important; }
+.binding-app-grid .binding-app-icon-image { filter: grayscale(1); opacity: .8; }
+
+/* Shared photo workflow; existing settings dialog typography and spacing are reused. */
+.unified-text-image{display:block;position:relative;width:100%;max-width:262px;aspect-ratio:1;overflow:hidden;border:0;padding:0;border-radius:inherit;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:left}
+.unified-text-image>img{display:block;width:100%;height:100%;object-fit:cover}
+.unified-text-image:not(.has-image){border:1px solid currentColor;border-color:color-mix(in srgb,currentColor 25%,transparent);border-radius:8px}
+.unified-text-image:not(.has-image)>span{position:absolute;inset:12%;align-content:safe center;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;text-align:center;font:inherit}
+.unified-text-image.has-image>img{height:auto;min-height:100%;max-height:none}
+.unified-text-image.has-image:not([style])>img{height:100%;min-height:0}
+.unified-image-preview{display:block;max-width:100%;max-height:50dvh;object-fit:contain;margin:0 auto 12px}
+.ti-user-reference{display:flex;align-items:center;gap:8px;max-width:100%;margin:8px 0;color:inherit;font-family:inherit;font-size:calc(12px * var(--app-text-scale,1));line-height:1.45;white-space:normal;word-break:break-word;cursor:pointer}
+.ti-user-reference input{flex:0 0 auto;width:16px;height:16px;margin:0;accent-color:var(--c-text,#242424)}
+.ti-user-reference span{min-width:0}
+
+
+/* Quick model filter: use the existing quick-action input styling and spacing. */
+.quick-action-model-picker{display:flex;flex-direction:column;gap:8px;padding:8px 0 5px;min-width:0;}
+.quick-action-model-picker input,.quick-action-model-picker select{width:100%;min-width:0;max-width:100%;font:inherit;}
+.quick-action-model-picker small{font-size:calc(11px * var(--app-text-scale,1));line-height:1.4;opacity:.7;}
+
+/* Global text-image mask setting; uses current settings typography, not a separate design system. */
+.text-image-mask-setting{font:inherit;display:flex;flex-direction:column;gap:10px}
+.text-image-mask-heading{justify-content:flex-start}
+.text-image-mask-heading small{display:block;font:inherit;font-size:.88em;color:var(--c-text-secondary,#86868b);margin-top:3px}
+.text-image-mask-preview{display:flex;align-items:center;gap:14px;padding:5px 10px;min-height:88px}
+.text-image-mask-preview img{display:block;object-fit:contain;width:80px;height:80px;max-width:30%;border-radius:10px;border:1px solid var(--c-border,rgba(127,127,127,.18))}
+.text-image-mask-preview span{font:inherit;color:var(--c-text-secondary,#86868b);font-size:.92em}
+.text-image-mask-buttons{display:flex;gap:8px;padding:0 10px 8px;flex-wrap:wrap}
+.text-image-mask-buttons .ui-btn{font-family:inherit;font-size:calc(12px * var(--app-text-scale,1));min-height:36px;padding:7px 14px}
+
+/* Error diagnostic float: reuse native quick-action panel, button scale and typography. */
+.error-diagnostics-layer { z-index:100002; }
+/* Inherit the prompt viewer's ball, glow and interaction states. */
+.prompt-viewer-float-button.error-diagnostics-ball {
+  left: 18px;
+  right: auto;
+  bottom: 136px;
+}
+.error-diagnostics-overlay { position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  padding:max(75px,calc(var(--safe-area-top,48px) + 18px)) 14px 18px;
+  background:rgba(0,0,0,.20);box-sizing:border-box;pointer-events:auto; }
+.error-diagnostics-popover {position:relative!important;left:auto!important;top:auto!important;right:auto!important;bottom:auto!important;
+  width:min(344px,100%)!important;max-height:100%!important; }
+.error-diagnostics-body p,.error-diagnostics-body li {font-size:calc(12px * var(--app-text-scale,1));line-height:1.55;}
+.error-diagnostics-body ol {margin:0;padding-left:19px;display:grid;gap:5px;}
+.error-diagnostics-body details {font-size:calc(12px * var(--app-text-scale,1));overflow-wrap:anywhere;}
+.error-diagnostics-body details summary {cursor:pointer;padding:7px 0;}
+.error-diagnostics-body .error-diagnostics-technical {white-space:pre-wrap;word-break:break-word;}
+.error-diagnostics-copy {display:flex;justify-content:center;gap:10px;}
+.error-diagnostics-privacy {font-size:calc(10px * var(--app-text-scale,1))!important;opacity:.7;}
+
+.error-diagnostics-body .error-diagnostics-technical {max-height:180px;overflow:auto;font:inherit;font-size:calc(11px * var(--app-text-scale,1));}
+.error-diagnostics-body pre.error-diagnostics-technical {white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;border-radius:10px;background:var(--c-card);border:1px solid var(--c-input-border,#9993);}
+
+/* Shared checkbox visuals inside dialogs only. Keep switches/toggles and checkbox behavior unchanged.
+   16px circle + centered check, with label text aligned on the same middle axis. */
+:is(.ti-dialog,.modal-sheet,[role="dialog"],.offline-image-generation) input[type="checkbox"]:not([role="switch"]):not(.switch-input) {
+  appearance:none;-webkit-appearance:none;
+  display:inline-grid;place-content:center;
+  flex:0 0 16px;width:16px;height:16px;min-width:16px;min-height:16px;
+  padding:0;margin:0;vertical-align:middle;
+  border:1.5px solid var(--c-text, #353535);
+  border-radius:50%;background:transparent;
+  box-sizing:border-box;cursor:pointer;
+}
+:is(.ti-dialog,.modal-sheet,[role="dialog"],.offline-image-generation) input[type="checkbox"]:not([role="switch"]):not(.switch-input)::before {
+  content:"";width:7px;height:4px;border:solid #fff;border-width:0 0 2px 2px;
+  transform:translateY(-1px) rotate(-45deg) scale(0);transform-origin:center;
+}
+:is(.ti-dialog,.modal-sheet,[role="dialog"],.offline-image-generation) input[type="checkbox"]:not([role="switch"]):not(.switch-input):checked {
+  background:#1e1e1e;border-color:#1e1e1e;
+}
+:is(.ti-dialog,.modal-sheet,[role="dialog"],.offline-image-generation) input[type="checkbox"]:not([role="switch"]):not(.switch-input):checked::before {
+  transform:translateY(-1px) rotate(-45deg) scale(1);
+}
+:is(.ti-dialog,.modal-sheet,[role="dialog"],.offline-image-generation) input[type="checkbox"]:not([role="switch"]):not(.switch-input):focus-visible {
+  outline:2px solid var(--c-icon-active, #6d8cef);outline-offset:3px;
+}
+:is(.ti-dialog,.modal-sheet,[role="dialog"],.offline-image-generation) input[type="checkbox"]:not([role="switch"]):not(.switch-input):disabled {
+  cursor:not-allowed;opacity:.45;
+}
+.ti-dialog .ti-user-reference,.offline-image-generation .ti-user-reference {
+  display:flex;align-items:center;justify-content:flex-start;gap:10px;
+  min-height:24px;line-height:1.45;white-space:normal;
+}
+.ti-dialog .ti-user-reference input[type="checkbox"],.offline-image-generation .ti-user-reference input[type="checkbox"] {
+  margin:0;align-self:center;
+}
+.ti-dialog .ti-user-reference span,.offline-image-generation .ti-user-reference span {
+  flex:1;min-width:0;overflow-wrap:anywhere;
+}
+
+.error-diagnostics-status{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px 10px;
+  padding:10px 12px;border-radius:12px;background:var(--c-page-body-bg,var(--c-card));
+  font-size:calc(12px * var(--app-text-scale,1));}
+.error-diagnostics-status>span{color:var(--c-text);opacity:.75;}
+.error-diagnostics-status>strong{text-align:right;overflow-wrap:anywhere;font-weight:700;color:var(--c-text-title);}
+
+/* Center the quick configuration panel without moving the floating button. */
+.quick-action-panel-overlay:not(.error-diagnostics-overlay) {
+  position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+  box-sizing:border-box; padding: max(72px, calc(var(--safe-area-top, 48px) + 18px)) 12px 12px;
+  pointer-events:none;
+}
+.quick-action-panel-overlay:not(.error-diagnostics-overlay) > .quick-action-popover {pointer-events:auto;}
+
+/* Visible native checkboxes share the established circular black selection style. Hidden proxy inputs and switches retain their own controls. */
+:root input[type="checkbox"]:not([role="switch"]):not(.switch-input):not(.sr-only):not(.peer):not(.opacity-0):not([hidden]):not([class*="toggle" i]):not([class*="switch" i]) {
+  appearance:none;-webkit-appearance:none;
+  display:inline-grid;place-content:center;
+  flex:0 0 16px;width:16px;height:16px;min-width:16px;min-height:16px;
+  padding:0;margin:0;vertical-align:middle;
+  border:1.5px solid var(--c-text, #353535);
+  border-radius:50%;background:transparent;
+  box-sizing:border-box;cursor:pointer;
+}
+:root input[type="checkbox"]:not([role="switch"]):not(.switch-input):not(.sr-only):not(.peer):not(.opacity-0):not([hidden]):not([class*="toggle" i]):not([class*="switch" i])::before {
+  content:"";width:7px;height:4px;border:solid #fff;border-width:0 0 2px 2px;
+  transform:translateY(-1px) rotate(-45deg) scale(0);transform-origin:center;
+}
+:root input[type="checkbox"]:not([role="switch"]):not(.switch-input):not(.sr-only):not(.peer):not(.opacity-0):not([hidden]):not([class*="toggle" i]):not([class*="switch" i]):checked {
+  background:#1e1e1e;border-color:#1e1e1e;
+}
+:root input[type="checkbox"]:not([role="switch"]):not(.switch-input):not(.sr-only):not(.peer):not(.opacity-0):not([hidden]):not([class*="toggle" i]):not([class*="switch" i]):checked::before {
+  transform:translateY(-1px) rotate(-45deg) scale(1);
+}
+:root input[type="checkbox"]:not([role="switch"]):not(.switch-input):not(.sr-only):not(.peer):not(.opacity-0):not([hidden]):not([class*="toggle" i]):not([class*="switch" i]):focus-visible {
+  outline:2px solid var(--c-icon-active, #6d8cef);outline-offset:3px;
+}
+:root input[type="checkbox"]:not([role="switch"]):not(.switch-input):not(.sr-only):not(.peer):not(.opacity-0):not([hidden]):not([class*="toggle" i]):not([class*="switch" i]):disabled {
+  cursor:not-allowed;opacity:.45;
+}
+
+/* Readable local palette for diagnostic panels. */
+.pv-panel,.error-diagnostics-popover{--c-card:#fff;--c-text:#111;--c-text-title:#111;--c-text-secondary:#444;--c-input-bg:#fff;--c-input-border:#ccc;background:#fff!important;color:#111!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;color-scheme:light;}
+:is(.pv-panel,.error-diagnostics-popover) :is(input,select,textarea,.pv-msg,.pv-msg-header,.pv-msg-body,.quick-action-section,.quick-action-option,.error-diagnostics-technical){background:#fff!important;color:#111!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
+:is(.pv-panel,.error-diagnostics-popover) :is(p,small,label,.pv-toolbar-meta,.pv-msg-depth,.pv-msg-badge,.pv-msg-role,.pv-toggle,.pv-select,.quick-action-header,.quick-action-title){color:#333!important;opacity:1;}
+:is(.pv-panel,.error-diagnostics-popover) button{color:#111;background:#f2f2f2;}
+.pv-panel .pv-btn-primary{background:#222!important;color:#fff!important;}
+.pv-panel .pv-msg-body{font-size:calc(12px * var(--app-text-scale,1));line-height:1.65;overflow-wrap:anywhere;}

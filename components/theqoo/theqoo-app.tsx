@@ -1,4 +1,14 @@
 "use client";
+
+import {contentQuantity} from "@/lib/content-quantity";
+import {TextImage} from "@/components/media/text-image";
+import { GroupShareTargets } from "@/components/chat/group-share-targets";
+
+import { openSharedChatSession } from '@/lib/chat-notification-events';
+import { resolveChatShareSession } from '@/lib/chat-share-targets';
+
+import {useSnapshotNavigation} from "@/lib/shared-snapshot-navigation";
+
 import {syncBilingualEdit} from "@/lib/bilingual-edit";
 import { useGenerationFeedback } from "@/components/generation-feedback";
 
@@ -8,11 +18,11 @@ import { ensureSettingsStorageHydrated } from "@/lib/settings-storage";
 import { hydrateKvDb } from "@/lib/kv-db";
 import { migrateLegacyTheqooTranslator } from "@/lib/theqoo-translation-migration";
 import { loadCharacters } from "@/lib/character-storage";
-import { createOrGetSession, pushChatMessage } from "@/lib/chat-storage";
+import { pushChatMessage } from "@/lib/chat-storage";
 import { generateImageFromConfiguredApi } from "@/lib/image-generation-service";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
-import { dedupeTheqooPosts, generateTheqooCommentFollowups, generateTheqooMoreComments, generateTheqooPosts } from "@/lib/theqoo-engine";
+import { dedupeTheqooPosts, generateTheqooMoreComments, generateTheqooPosts } from "@/lib/theqoo-engine";
 import { translateTheqooTexts } from "@/lib/theqoo-translation";
 import { loadTheqooState, saveTheqooState, theqooPostLanguage, type TheqooImage, type TheqooPost, type TheqooState, type TheqooTranslationMode, type TheqooForumLanguage } from "@/lib/theqoo-storage";
 import styles from "./theqoo-app.module.css";
@@ -58,7 +68,6 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
   onBusyChange?: (isBusy: boolean) => void;
   onIdle?: () => void;
 }) {
-  useEffect(()=>{const fn=(e:Event)=>{const n=(e as CustomEvent).detail;if(n.app==='theqoo'){setPostId(n.targetId);setPage('detail');}};window.addEventListener('social-notification-open',fn);return()=>window.removeEventListener('social-notification-open',fn);},[]);
   const [state, setState] = useState<TheqooState>(() => loadTheqooState());
   const [category, setCategory] = useState("전체");
   const [page, setPage] = useState<Page>("home");
@@ -76,6 +85,8 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
   const [imageBusy, setImageBusy] = useState(false);
   const { onNotice, feedback: generationFeedback } = useGenerationFeedback(busy ? (generationKind === "search" ? "正在生成搜索结果…" : "正在刷新 theqoo 帖子…") : moreCommentsPostId ? "正在生成更多评论…" : imageBusy ? "正在生成图片…" : publishing ? "正在发布帖子…" : commentBusy ? "正在发布评论…" : null, externalNotice, visible);
   const [imagePrompt, setImagePrompt] = useState("");
+  const [includeImageUserReference,setIncludeImageUserReference] = useState(false);
+  const [imagePreview,setImagePreview]=useState<{ref:string;prompt:string;targetId:string|null}|null>(null);
   const [textImageDraft, setTextImageDraft] = useState("");
   const [textImageTargetId, setTextImageTargetId] = useState<string | null>(null);
   const [imageTargetId, setImageTargetId] = useState<string | null>(null);
@@ -100,6 +111,7 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+ useSnapshotNavigation('theqoo',target=>{if(state.posts.some(p=>p.id===target.id)){setPostId(target.id);setPreviousPage('home');setPage('detail');}else onNotice?.('原帖已删除，已分享的快照仍可查看');});
   const selected = state.posts.find(p => p.id === postId) || null;
   const zh = state.uiLanguage === "zh";
   const ja = state.uiLanguage === "ja";
@@ -158,6 +170,7 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
     setBusy(true);
     setGenerationKind(processPending ? "refresh" : "search");
     try {
+      let followups: Record<string, import("@/lib/theqoo-storage").TheqooComment[]> | null = null;
       const rows = await generateTheqooPosts(
         state.worldBookIds,
         searchKeyword,
@@ -165,19 +178,11 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
         state.translationEnabled,
         state.posts,
         state.forumLanguage,
+        processPending ? rows => { followups = rows; } : undefined,
       );
       if (!rows.length) throw new Error("这次没有生成帖子，请重试。");
 
-      let followups: Record<string, import("@/lib/theqoo-storage").TheqooComment[]> | null = null;
-      let followupsFailed = false;
-      if (processPending && state.posts.some(post => post.comments.some(c => c.authoredByUser && c.pendingRefresh))) {
-        try {
-          followups = await generateTheqooCommentFollowups(state.posts, state.worldBookIds, state.translationEnabled, state.forumLanguage);
-        } catch {
-          followupsFailed = true;
-        }
-      }
-      const done = followups;
+      const done = followups as Record<string, import("@/lib/theqoo-storage").TheqooComment[]> | null;
       setState(s => ({
         ...s,
         posts: [
@@ -194,7 +199,8 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
         ],
       }));
       setCategory("전체");
-      onNotice?.(processPending ? `已随机刷新 ${rows.length} 条帖子${followupsFailed ? "；旧帖的后续讨论生成失败，下次刷新还会尝试。" : "，待回复评论已处理。"}` : `已按关键词生成 ${rows.length} 条帖子。`);
+      const minimum=contentQuantity("forumHot").min+contentQuantity("forumPosts").min;
+      onNotice?.(`本次新增 ${rows.length} 条帖子${rows.length < minimum ? `，低于设定的最低 ${minimum} 条` : ""}。`);
     } catch (error) {
       onNotice?.(error instanceof Error ? `操作失败：${error.message}` : "刷新失败，请重试。");
     } finally {
@@ -216,14 +222,15 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
 
   const loadMoreComments = async () => {
     const post = selected;
-    if (!post || !post.comments.length || busyRef.current || moreBusyRef.current || post.comments.some(c => c.authoredByUser && c.pendingRefresh)) return;
+    if (!post || (!post.comments.length && !post.authoredByUser) || busyRef.current || moreBusyRef.current) return;
     moreBusyRef.current = true;
     setMoreCommentsPostId(post.id);
     try {
       const extra = await generateTheqooMoreComments(post, state.worldBookIds, state.translationEnabled, state.forumLanguage);
       setState(s => ({ ...s, posts: s.posts.map(item => item.id === post.id
-        ? { ...item, comments: [...item.comments, ...extra] } : item) }));
-      onNotice(extra.length ? `已加载 ${extra.length} 条新评论` : "本次没有新的评论");
+        ? { ...item, comments: [...item.comments.map(c => c.pendingRefresh && post.comments.some(old => old.id === c.id && old.pendingRefresh) ? {...c, pendingRefresh: false} : c), ...extra] } : item) }));
+      const min=contentQuantity("forumMore").min;
+      onNotice(`本次新增 ${extra.length} 条评论${extra.length<min?`，低于设定的最低 ${min} 条`:""}。`);
     } catch (error) {
       onNotice?.(error instanceof Error ? `操作失败：${error.message}` : "评论加载失败，请重试。");
     } finally {
@@ -342,19 +349,10 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
     setImageBusy(true);
     try {
       const description = `韩国匿名论坛 theqoo 帖子配图。图片生成提示词与画面中出现的所有可见文字都必须使用简体中文，禁止出现韩文/韩语文字。排版清楚，不使用真人肖像。${imagePrompt.trim() ? `中文画面描述：${imagePrompt.trim()}` : "以简约论坛信息卡片或氛围配图呈现，不包含具体人物姓名或帖子标题。"}`;
-      const result = await generateImageFromConfiguredApi({ description, appId: "theqoo" });
+      const result = await generateImageFromConfiguredApi({userInitiated:true, description, appId: "theqoo", includeUserReference: includeImageUserReference });
       if (!result) throw new Error("生图没有返回图片，请检查生图设置。");
-      const images = imagesOf(post);
-      const next = { id: imageTargetId || newId(), kind: "generated" as const, mediaRef: result.mediaRef, prompt: imagePrompt.trim() };
-      if (imageTargetId) {
-        const index = images.findIndex(image => image.id === imageTargetId);
-        if (index >= 0) images[index] = next; else images.push(next);
-      } else images.push(next);
-      replaceImages(post, images);
-      setImageEditor(false);
-      setImagePrompt("");
-      setImageTargetId(null);
-      onNotice("图片已生成并添加");
+      setImagePreview({ref:result.mediaRef,prompt:imagePrompt.trim(),targetId:imageTargetId});
+      onNotice('图片已生成，请确认是否使用');
     } catch (error) {
       onNotice?.(error instanceof Error ? `操作失败：${error.message}` : "生图失败，请重试。");
     } finally {
@@ -415,9 +413,9 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
 
   const shareTo = (characterId: string) => {
     if (!selected) return;
-    const session = createOrGetSession(characterId);
-    const snapshot = { ...selected, images: imagesOf(selected).map(image => ({ ...image })), imageRef: undefined, comments: selected.comments.map(c => ({ ...c })), translationMode: state.translationMode, translationEnabled: state.translationEnabled };
-    const comments = [...snapshot.comments].sort((a, b) => b.original.length - a.original.length).slice(0, 5);
+    const session = resolveChatShareSession(characterId);
+    const snapshot = { ...selected, images: imagesOf(selected).map(image => ({ ...image })), imageRef: undefined, comments: selected.comments.slice(0, 10).map(c => ({ ...c })), translationMode: state.translationMode, translationEnabled: state.translationEnabled };
+    const comments = snapshot.comments;
     const bilingualHeader = state.translationEnabled
       ? `原文标题：${selected.titleOriginal}\n中文标题：${selected.titleTranslated}\n原文正文：${selected.bodyOriginal}\n中文正文：${selected.bodyTranslated}`
       : `标题：${selected.titleTranslated || selected.titleOriginal}\n正文：${selected.bodyTranslated || selected.bodyOriginal}`;
@@ -440,10 +438,9 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
         appCardLayout: { appLabel: "theqoo", subtitle: CAT_ZH[selected.category] || selected.category, body: cardBody.slice(0, 110), accentColor: "#315777" },
       },
     });
-    window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: session.id } }));
     setShareOpen(false);
     onNotice?.("已分享到 Chat。");
-    window.dispatchEvent(new CustomEvent("open-app", { detail: { appId: "chat", sessionId: session.id } }));
+    openSharedChatSession(session.id);
   };
 
   const translation = (key: string, original: string, translated: string) => {
@@ -503,7 +500,7 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
           <div className={styles.postMeta}>
             <span>{t("무명의 더쿠", "匿名用户")}</span><span>·</span><span>{new Date(selected.createdAt).toLocaleString(zh ? "zh-CN" : ja ? "ja-JP" : "ko-KR")}</span><span>·</span><span>{t("조회", "浏览量")} {selected.views.toLocaleString()}</span>
             <span className={styles.metaActions}>
-              <button onClick={() => { setImagePrompt(""); setImageTargetId(null); setTextImageDraft(""); setTextImageTargetId(null); setImageEditor(true); }} aria-label="图片管理"><ImagePlus size={16} /></button>
+              <button onClick={() => { setImagePrompt(""); setImageTargetId(null); setTextImageDraft(""); setTextImageTargetId(null); setIncludeImageUserReference(false); setImageEditor(true); }} aria-label="图片管理"><ImagePlus size={16} /></button>
               <button onClick={() => openEditor(selected)} aria-label="编辑"><Pencil size={15} /></button>
               <button onClick={deletePost} aria-label="删除"><Trash2 size={15} /></button>
             </span>
@@ -512,8 +509,8 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
         <section className={styles.body}>
           {translation(`body_${selected.id}`, selected.bodyOriginal, selected.bodyTranslated)}
           {imagesOf(selected).map(image => <div className={styles.inlineImage} key={image.id}>
-            {image.kind === "text"
-              ? <div className={styles.textImageCard}>{image.translatedText || image.originalText}</div>
+            {image.kind === "text" || (image.prompt && image.prompt!=='本地图片')
+              ? <TextImage appId="theqoo" contentId={selected.id+':'+image.id} prompt={image.originalText||image.translatedText||image.prompt||''} initialRef={image.kind==='generated'?image.mediaRef:undefined} onApply={(ref,prompt)=>replaceImages(selected,imagesOf(selected).map(i=>i.id===image.id?{...i,kind:ref?'generated':'text',mediaRef:ref?.replace(/^asset:\/\//,''),prompt,originalText:i.originalText||prompt,translatedText:i.translatedText||prompt}:i))}/>
               : image.mediaRef ? <ForumImage assetId={image.mediaRef} /> : null}
           </div>)}
         </section>
@@ -530,16 +527,14 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
             {translation(`comment_${c.id}`, c.original, c.translated)}
           </article>;
         })}
-        {selected.comments.length > 0 && <button
+        {(selected.comments.length > 0 || selected.authoredByUser) && <button
           type="button"
           className={styles.loadMoreComments}
-          disabled={busy || moreCommentsPostId !== null || selected.comments.some(c => c.authoredByUser && c.pendingRefresh)}
+          disabled={busy || moreCommentsPostId !== null}
           onClick={() => void loadMoreComments()}
         >{moreCommentsPostId === selected.id
           ? t("댓글 불러오는 중…", "正在加载评论…")
-          : selected.comments.some(c => c.authoredByUser && c.pendingRefresh)
-            ? t("다음 새로고침 후 더 보기", "下次刷新后可查看更多")
-            : t("댓글 더 보기", "查看更多评论")}</button>}
+          : t("댓글 더 보기", "查看更多评论")}</button>}
       </main>
       <form className={styles.commentComposer} onSubmit={sendComment}>
         <input value={commentText} onChange={e => setCommentText(e.target.value)} placeholder={state.translationEnabled ? t("댓글을 입력하세요…", "写下评论…中文或韩文都可以") : t("중국어로 댓글을 입력하세요…", "写下评论…关闭翻译时请直接输入中文")} />
@@ -594,7 +589,7 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
 
     {shareOpen && selected && <div className={styles.overlay} onClick={() => setShareOpen(false)}><div className={styles.dialog} onClick={e => e.stopPropagation()}>
       <div className={styles.dialogTitle}>{t("Chat으로 공유", "分享到 Chat")}<button onClick={() => setShareOpen(false)}><X size={20} /></button></div>
-      <div className={styles.recipientList}>{characters.map(char => <button key={char.id} onClick={() => shareTo(char.id)}>{char.name}<ChevronRight size={17} /></button>)}{!characters.length && <p>{t("연락처가 없습니다.", "还没有角色联系人。")}</p>}</div>
+      <GroupShareTargets onSelect={shareTo}/><div className={styles.recipientList}>{characters.map(char => <button key={char.id} onClick={() => shareTo(char.id)}>{char.name}<ChevronRight size={17} /></button>)}{!characters.length && <p>{t("연락처가 없습니다.", "还没有角色联系人。")}</p>}</div>
     </div></div>}
 
     {imageEditor && selected && <div className={styles.overlay} onClick={() => setImageEditor(false)}><div className={styles.dialog} onClick={e => e.stopPropagation()}>
@@ -610,7 +605,9 @@ export function TheqooApp({ onClose, onNotice: externalNotice, visible = true, o
       <label className={styles.imageLabel}>{t("문자 이미지 · 중국어", "添加文字图 · 仅中文")}<textarea value={textImageDraft} onChange={e => setTextImageDraft(e.target.value)} placeholder="输入中文文字图内容；不会调用翻译 API" /></label>
       <button className={styles.secondary} disabled={imageBusy || !textImageDraft.trim()} onClick={() => void addTextImage()}>{textImageTargetId ? t("문자 이미지 저장", "保存文字图") : t("문자 이미지 추가", "添加文字图")}</button>
       <label className={styles.imageLabel}>{imageTargetId ? t("이미지 재생성 · 중국어 설명", "重新生成 · 中文描述") : t("AI 이미지 · 중국어 설명", "AI 生图 · 中文描述")}<textarea value={imagePrompt} onChange={e => setImagePrompt(e.target.value)} placeholder="图片描述请直接写中文；生成图内文字也只使用中文" /></label>
-      <button className={styles.primary} disabled={imageBusy} onClick={() => void generateImage()}>{imageBusy ? t("생성 중…", "生成中…") : imageTargetId ? t("다시 생성", "重新生图") : t("이미지 생성", "生成并添加图片")}</button>
+      {imagePreview&&<><ForumImage assetId={imagePreview.ref}/><button className={styles.primary} disabled={imageBusy} onClick={()=>{const image={id:imagePreview.targetId||newId(),kind:'generated' as const,mediaRef:imagePreview.ref,prompt:imagePreview.prompt};const images=imagesOf(selected);const index=images.findIndex(i=>i.id===image.id);if(index>=0)images[index]=image;else images.push(image);replaceImages(selected,images);setImagePreview(null);setImageEditor(false);}}>使用这张图</button></>}
+      <label className="ti-user-reference"><input type="checkbox" checked={includeImageUserReference} disabled={imageBusy} onChange={e=>setIncludeImageUserReference(e.target.checked)}/><span>参考当前用户的提示词和参考图</span></label>
+      <button className={styles.primary} disabled={imageBusy} onClick={() => void generateImage()}>{imageBusy ? t("생성 중…", "生成中…") : imageTargetId ? t("다시 생성", "重新生图") : t("이미지 생성", "生成图片预览")}</button>
     </div></div>}
   </div>;
 }
@@ -626,3 +623,4 @@ function PostList({ posts, zh, ja, translationEnabled, onOpen, empty }: { posts:
     </button>;
   })}</> : <div className={styles.empty}>{empty}</div>;
 }
+

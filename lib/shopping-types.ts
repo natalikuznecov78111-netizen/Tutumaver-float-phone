@@ -10,7 +10,7 @@ import type { WalletCurrency } from "./wallet-types";
 export type ShoppingRegion = string;
 export type ShoppingRegionConfig = { id: ShoppingRegion; country: string; currency: WalletCurrency; enabled: boolean };
 export type ShoppingMode = "shop" | "food";
-export type ShoppingCustomCategory = { id: string; title: string; subtitle: string; mode: ShoppingMode; match: "store" | "brand" | "type" };
+export type ShoppingCustomCategory = { id: string; title: string; subtitle: string; mode: ShoppingMode; generationPrompt?: string; match: "store" | "brand" | "type" };
 export type ShoppingVariantGroup = { name: string; options: Array<{ label: string; extra: number }> };
 export type ShoppingAddress = { id: string; ownerId?: string; name: string; phone: string; country: string; city: string; street: string; isDefault?: boolean };
 export type ShoppingShipment = {

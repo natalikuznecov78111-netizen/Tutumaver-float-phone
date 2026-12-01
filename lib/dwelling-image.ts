@@ -105,6 +105,7 @@ export async function generateDwellingRoomImage(
                 description: buildRoomImagePrompt(room),
                 characterId,
                 appId: "dwelling",
+                omitCharacterReference: true,
                 signal: controller.signal,
             });
             if (!result) return { assetId: null, error: "生图未配置或已关闭" };

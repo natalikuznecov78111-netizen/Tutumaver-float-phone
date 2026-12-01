@@ -1,3 +1,4 @@
+import { createBuiltinPreset } from "./builtin-preset";
 import {projectReconciliations} from './phone-reconcile';
 import {projectPlayChats} from "./checkphone-play";
 import { sharedCommunicationsPrompt, sharedCommunicationRows, isUserCommunicationName } from "./checkphone-communications";
@@ -14,7 +15,8 @@ import { getChatMessagePreview, loadChatMessages, loadChatSessions, type ChatMes
 import {
   CHECKPHONE_APP_SPECS,
   type CheckPhoneAssetsPayload,
-  type CheckPhoneBilibiliPayload,
+    type CheckPhoneYoutubePayload,
+   type CheckPhoneBilibiliPayload,
   type CheckPhoneDouyinComment,
   type CheckPhoneChatPayload,
   type CheckPhoneDouyinPayload,
@@ -31,6 +33,7 @@ import {
   CHECKPHONE_DOCK_APP_IDS,
   CHECKPHONE_FIXED_APP_IDS,
   getCheckPhonePromptTags,
+  type CheckPhoneBrowserPayload,
   type CheckPhoneMessagesPayload,
   type CheckPhoneMessageThread,
   type CheckPhoneMusicPayload,
@@ -1156,7 +1159,7 @@ function mergeChatPayload(
         });
       }),
       (item) => normalizeEntityName(item.name) || item.id,
-    ).slice(0, 8),
+    ),
     momentsFeed: mergeBy(
       realPayload.momentsFeed,
       (supplemental?.momentsFeed ?? []).filter(
@@ -2751,6 +2754,238 @@ function diagnoseXNormalizeFailure(payload: unknown): string {
 
 
 
+type YoutubeBlockParseResult = {
+  parsed: unknown | null;
+  sanitizedCandidate: string;
+  parseMode: "sanitized" | "failed";
+  parseError?: string;
+};
+
+function parseYoutubeNumericField(value: string | undefined): number {
+  return parseCheckPhoneMetricValue(value, /[次播放订阅者观看位]/g);
+}
+
+function parseYoutubeSectionEntries(sectionBody: string) {
+  const matches = [...sectionBody.matchAll(/^##\s*(视频|频道)(\d+)\s*$/gm)];
+  return matches.map((currentMatch, index) => {
+    const next = matches[index + 1];
+    const blockStart = (currentMatch.index ?? 0) + currentMatch[0].length;
+    const blockEnd = next?.index ?? sectionBody.length;
+    return {
+      kind: currentMatch[1] === "频道" ? "channel" : "video",
+      number: Number(currentMatch[2] || index + 1),
+      fields: parseTakeoutTaggedFields(sectionBody.slice(blockStart, blockEnd).trim()),
+    };
+  });
+}
+
+function parseYoutubeBlockPayload(text: string): YoutubeBlockParseResult {
+  const source = stripJsonWrapperNoise(text).replace(/\r/g, "").trim();
+  if (!source) return { parsed: null, sanitizedCandidate: "", parseMode: "failed", parseError: "LLM 返回为空" };
+
+  const sections = [...source.matchAll(/^#\s*(观看记录|稍后观看|赞过的视频|赞过视频|订阅)\s*$/gm)];
+  if (sections.length === 0) {
+    return { parsed: null, sanitizedCandidate: source, parseMode: "failed", parseError: "未找到 YouTube 分区" };
+  }
+
+  const parseSectionBlocks = (...sectionNames: string[]) => {
+    const sectionIndex = sections.findIndex((match) => sectionNames.includes((match[1] || "").trim()));
+    if (sectionIndex < 0) return [];
+    const current = sections[sectionIndex];
+    const start = (current.index ?? 0) + current[0].length;
+    const end = sections[sectionIndex + 1]?.index ?? source.length;
+    return parseYoutubeSectionEntries(source.slice(start, end).trim());
+  };
+
+  const watchHistory = parseSectionBlocks("观看记录")
+    .filter((entry) => entry.kind === "video")
+    .map((entry) => ({
+      id: `youtube_history_${entry.number}`,
+      title: entry.fields["标题"] || "",
+      channelName: entry.fields["频道"] || "",
+      icon: entry.fields["图标"] || "",
+      createdAt: entry.fields["时间"] || "",
+      durationLabel: entry.fields["时长"] || "",
+      playCount: parseYoutubeNumericField(entry.fields["播放量"]),
+      progressLabel: entry.fields["看到哪了"] || "",
+      stateNote: entry.fields["当时状态"] || "",
+      feeling: entry.fields["感受"] || "",
+    }));
+
+  const watchLater = parseSectionBlocks("稍后观看")
+    .filter((entry) => entry.kind === "video")
+    .map((entry) => ({
+      id: `youtube_watch_later_${entry.number}`,
+      title: entry.fields["标题"] || "",
+      channelName: entry.fields["频道"] || "",
+      icon: entry.fields["图标"] || "",
+      createdAt: entry.fields["时间"] || "",
+      durationLabel: entry.fields["时长"] || "",
+      playCount: parseYoutubeNumericField(entry.fields["播放量"]),
+      stateNote: entry.fields["当时状态"] || entry.fields["稍后原因"] || "",
+      feeling: entry.fields["感受"] || "",
+    }));
+
+  const likedVideos = parseSectionBlocks("赞过的视频", "赞过视频")
+    .filter((entry) => entry.kind === "video")
+    .map((entry) => ({
+      id: `youtube_liked_${entry.number}`,
+      title: entry.fields["标题"] || "",
+      channelName: entry.fields["频道"] || "",
+      icon: entry.fields["图标"] || "",
+      createdAt: entry.fields["时间"] || "",
+      durationLabel: entry.fields["时长"] || "",
+      playCount: parseYoutubeNumericField(entry.fields["播放量"]),
+      stateNote: entry.fields["当时状态"] || entry.fields["喜欢原因"] || "",
+      feeling: entry.fields["感受"] || "",
+    }));
+
+  const parsed = {
+    headerTitle: "YouTube",
+    headerSubtitle: "History, Watch later, Liked videos",
+    watchHistory,
+    watchLater,
+    likedVideos,
+  };
+
+  return {
+    parsed,
+    sanitizedCandidate: JSON.stringify(parsed, null, 2),
+    parseMode: "sanitized",
+  };
+}
+
+function normalizeYoutubePayload(payload: unknown): CheckPhoneYoutubePayload | null {
+  if (!payload || typeof payload !== "object") return null;
+  const record = payload as Record<string, unknown>;
+  const isIsoTimestamp = (value: string) => !Number.isNaN(Date.parse(value));
+  const profileRecord = record.profile && typeof record.profile === "object" ? (record.profile as Record<string, unknown>) : null;
+  const profile = profileRecord
+    ? {
+        name: typeof profileRecord.name === "string" ? profileRecord.name.trim() : "",
+        handle: typeof profileRecord.handle === "string" ? profileRecord.handle.trim() : "",
+        bio: typeof profileRecord.bio === "string" ? profileRecord.bio.trim() : "",
+        lastActiveAt: typeof profileRecord.lastActiveAt === "string" ? profileRecord.lastActiveAt.trim() : "",
+      }
+    : undefined;
+
+  const normalizeVideo = (entry: unknown, fallbackId: string, options?: { requireProgress?: boolean }) => {
+    if (!entry || typeof entry !== "object") return null;
+    const item = entry as Record<string, unknown>;
+    const id = typeof item.id === "string" && item.id.trim() ? item.id.trim() : fallbackId;
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const channelName = typeof item.channelName === "string" ? item.channelName.trim() : "";
+    const icon = typeof item.icon === "string" && item.icon.trim() ? item.icon.trim() : undefined;
+    const createdAt = typeof item.createdAt === "string" ? item.createdAt.trim() : "";
+    const durationLabel = typeof item.durationLabel === "string" ? item.durationLabel.trim() : "";
+    const playCount = parseCheckPhoneMetricValue(item.playCount);
+    const progressLabel = typeof item.progressLabel === "string" ? item.progressLabel.trim() : "";
+    const stateNote = typeof item.stateNote === "string"
+      ? item.stateNote.trim()
+      : typeof item.saveReason === "string"
+        ? item.saveReason.trim()
+        : "";
+    const feeling = typeof item.feeling === "string" ? item.feeling.trim() : "";
+    if (!id || !title || !channelName || !createdAt || !isIsoTimestamp(createdAt) || !durationLabel || !Number.isFinite(playCount) || !stateNote || !feeling) return null;
+    if (options?.requireProgress && !progressLabel) return null;
+    return {
+      id,
+      title,
+      channelName,
+      icon,
+      createdAt,
+      durationLabel,
+      playCount: Math.max(0, Math.round(playCount)),
+      progressLabel,
+      stateNote,
+      feeling,
+    };
+  };
+
+  const watchHistory = (Array.isArray(record.watchHistory) ? record.watchHistory : [])
+    .map((entry, index) => normalizeVideo(entry, `youtube_history_${index + 1}`, { requireProgress: true }))
+    .filter(Boolean) as CheckPhoneYoutubePayload["watchHistory"];
+
+  const watchLater = (Array.isArray(record.watchLater) ? record.watchLater : [])
+    .map((entry, index) => normalizeVideo(entry, `youtube_watch_later_${index + 1}`))
+    .filter(Boolean) as CheckPhoneYoutubePayload["watchLater"];
+
+  const likedVideos = (Array.isArray(record.likedVideos) ? record.likedVideos : Array.isArray(record.likes) ? record.likes : [])
+    .map((entry, index) => normalizeVideo(entry, `youtube_liked_${index + 1}`))
+    .filter(Boolean) as CheckPhoneYoutubePayload["likedVideos"];
+
+  if (watchHistory.length === 0 || watchLater.length === 0 || likedVideos.length === 0) return null;
+
+  const seen = new Set<string>();
+  for (const item of [...watchHistory, ...watchLater, ...likedVideos]) {
+    if (seen.has(item.id)) return null;
+    seen.add(item.id);
+  }
+
+  return {
+    headerTitle: typeof record.headerTitle === "string" && record.headerTitle.trim() ? record.headerTitle.trim() : "YouTube",
+    headerSubtitle:
+      typeof record.headerSubtitle === "string" && record.headerSubtitle.trim() ? record.headerSubtitle.trim() : "History, Watch later, Liked videos",
+    profile,
+    watchHistory: watchHistory.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    watchLater: watchLater.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    likedVideos: likedVideos.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+  };
+}
+
+function diagnoseYoutubeNormalizeFailure(payload: unknown): string {
+  if (!payload || typeof payload !== "object") return "顶层不是对象";
+  const record = payload as Record<string, unknown>;
+  const isIsoTimestamp = (value: string) => !Number.isNaN(Date.parse(value));
+  if (!Array.isArray(record.watchHistory)) return "watchHistory 不是数组";
+  if (!Array.isArray(record.watchLater)) return "watchLater 不是数组";
+  if (!Array.isArray(record.likedVideos)) return "likedVideos 不是数组";
+
+  const diagnoseVideo = (item: Record<string, unknown>, label: string) => {
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) return `${label}.id 缺失`;
+    if (typeof item.title !== "string" || !item.title.trim()) return `${label}.title 缺失`;
+    if (typeof item.channelName !== "string" || !item.channelName.trim()) return `${label}.channelName 缺失`;
+    if (typeof item.createdAt !== "string" || !isIsoTimestamp(item.createdAt.trim())) return `${label}.createdAt 非法`;
+    if (typeof item.durationLabel !== "string" || !item.durationLabel.trim()) return `${label}.durationLabel 缺失`;
+    if (!Number.isFinite(parseCheckPhoneMetricValue(item.playCount))) return `${label}.playCount 非法`;
+    if (typeof item.stateNote !== "string" || !item.stateNote.trim()) return `${label}.stateNote 缺失`;
+    if (typeof item.feeling !== "string" || !item.feeling.trim()) return `${label}.feeling 缺失`;
+    return null;
+  };
+
+  const seen = new Set<string>();
+  for (let index = 0; index < record.watchHistory.length; index += 1) {
+    const item = record.watchHistory[index] as Record<string, unknown>;
+    if (!item || typeof item !== "object") return `watchHistory[${index}] 不是对象`;
+    const issue = diagnoseVideo(item, `watchHistory[${index}]`);
+    if (issue) return issue;
+    const id = (item.id as string).trim();
+    if (seen.has(id)) return `存在重复 id: ${id}`;
+    seen.add(id);
+    if (typeof item.progressLabel !== "string" || !item.progressLabel.trim()) return `watchHistory[${index}].progressLabel 缺失`;
+  }
+  for (let index = 0; index < record.watchLater.length; index += 1) {
+    const item = record.watchLater[index] as Record<string, unknown>;
+    if (!item || typeof item !== "object") return `watchLater[${index}] 不是对象`;
+    const issue = diagnoseVideo(item, `watchLater[${index}]`);
+    if (issue) return issue;
+    const id = (item.id as string).trim();
+    if (seen.has(id)) return `存在重复 id: ${id}`;
+    seen.add(id);
+  }
+  for (let index = 0; index < record.likedVideos.length; index += 1) {
+    const item = record.likedVideos[index] as Record<string, unknown>;
+    if (!item || typeof item !== "object") return `likedVideos[${index}] 不是对象`;
+    const issue = diagnoseVideo(item, `likedVideos[${index}]`);
+    if (issue) return issue;
+    const id = (item.id as string).trim();
+    if (seen.has(id)) return `存在重复 id: ${id}`;
+    seen.add(id);
+  }
+  return "结构存在字段缺失、时间非法或重复id";
+}
+
 type InstagramBlockParseResult = {
   parsed: unknown | null;
   sanitizedCandidate: string;
@@ -4092,6 +4327,80 @@ export async function generateCheckPhoneX(
 }
 
 
+export async function generateCheckPhoneYoutube(
+  characterId: string,
+  previousPayload?: CheckPhoneYoutubePayload | null,
+  previousUpdatedAt?: string,
+): Promise<{
+  payload: CheckPhoneYoutubePayload | null;
+  summary: string;
+  error?: string;
+  debugRawOutput?: string;
+  debugSanitizedOutput?: string;
+  debugParseMode?: "raw" | "sanitized" | "failed";
+  debugParseError?: string;
+  debugNormalizeError?: string;
+}> {
+  const { apiConfig, preset, worldBooks, regexes } = resolveCheckPhoneConfigs(characterId);
+  if (!apiConfig) return { payload: null, summary: "", error: "未找到可用的 API 配置", debugRawOutput: "", debugParseMode: "failed" };
+
+  try {
+    // Older saved built-in presets do not automatically receive new entries; add only
+    // the YouTube output contract in-memory, without rewriting the user's preset.
+    const youtubeEntryPresent = preset?.prompts?.some(item => item.identifier === "checkphone_youtube") === true;
+    let youtubePreset = preset;
+    if (preset && !youtubeEntryPresent && preset.builtIn) {
+      const youtubeEntry = createBuiltinPreset().prompts.find(item => item.identifier === "checkphone_youtube");
+      if (youtubeEntry) youtubePreset = {
+        ...preset,
+        prompts: [...preset.prompts, youtubeEntry],
+        prompt_order: [...(preset.prompt_order || []), {identifier:"checkphone_youtube",enabled:true}],
+      };
+    }
+    if (preset && !youtubeEntryPresent && !preset.builtIn) {
+      return {payload:null,summary:"",error:"当前自定义预设缺少「查手机·YouTube」输出格式条目，请补齐后重试。",debugParseMode:"failed"};
+    }
+    const messages = await buildCheckPhoneAppMessages(characterId, "youtube", youtubePreset, worldBooks, regexes, {
+      snapshotSummary: previousPayload ? formatSnapshotSummary(previousPayload) : "",
+      lastRefreshAt: previousUpdatedAt ?? "",
+    });
+    const rawOutput = await sendLLMRequest(
+      apiConfig,
+      youtubePreset,
+      messages,
+      regexes,
+      { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
+      { skipOutputRegex: true, appId: "checkphone_youtube" },
+    );
+
+    if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
+    const { parsed, sanitizedCandidate, parseMode, parseError } = parseYoutubeBlockPayload(rawOutput);
+    const payload = normalizeYoutubePayload(parsed);
+    if (!payload) {
+      return {
+        payload: null,
+        summary: "",
+        error: "无法解析 YouTube 内容",
+        debugRawOutput: rawOutput,
+        debugSanitizedOutput: sanitizedCandidate,
+        debugParseMode: parseMode,
+        debugParseError: parseError || undefined,
+        debugNormalizeError: parsed ? diagnoseYoutubeNormalizeFailure(parsed) : undefined,
+      };
+    }
+
+    return {
+      payload,
+      summary: formatSnapshotSummary(payload),
+      debugSanitizedOutput: parseMode === "sanitized" ? sanitizedCandidate : undefined,
+      debugParseMode: parseMode,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "生成失败";
+    return { payload: null, summary: "", error: message, debugRawOutput: "", debugParseMode: "failed", debugParseError: message };
+  }
+}
+
 export async function generateCheckPhoneBilibili(
   characterId: string,
   previousPayload?: CheckPhoneBilibiliPayload | null,
@@ -4275,10 +4584,212 @@ export async function generateCheckPhoneMessages(
   }
 }
 
+/** Ordinary reverse-phone browser only. The independent special-site browser is untouched; this share edition intentionally excludes YouTube. */
+function normalizeBrowserPayload(payload: unknown): CheckPhoneBrowserPayload | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  const firstArray = (...names: string[]): unknown[] => {
+    for (const name of names) if (Array.isArray(record[name])) return record[name] as unknown[];
+    return [];
+  };
+  const value = (entry: Record<string, unknown>, ...keys: string[]): string => {
+    for (const key of keys) {
+      const item = entry[key];
+      if (typeof item === "string" && item.trim()) return item.trim();
+      if (typeof item === "number" && Number.isFinite(item)) return String(item);
+    }
+    return "";
+  };
+  const history = firstArray("history", "historyRecords", "browsingHistory", "浏览记录", "历史记录")
+    .map((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const entry = item as Record<string, unknown>;
+      const title = value(entry, "title", "name", "pageTitle", "标题", "网页标题");
+      const urlLabel = value(entry, "urlLabel", "url", "link", "website", "网址", "链接", "网站");
+      const content = value(entry, "content", "description", "summary", "snippet", "内容", "简介", "摘要");
+      // A title is the only indispensable identity. Never invent a website URL.
+      if (!title) return null;
+      const rawDate = value(entry, "createdAt", "visitedAt", "visitTime", "time", "时间", "访问时间");
+      const createdAt = rawDate && Number.isFinite(Date.parse(rawDate)) ? rawDate : new Date().toISOString();
+      return {
+        id: value(entry, "id", "记录ID") || `history${index + 1}`,
+        title,
+        urlLabel: urlLabel || "未记录网址",
+        createdAt,
+        content: content || title,
+        context: value(entry, "context", "scene", "情境", "当时情境"),
+        innerThought: value(entry, "innerThought", "thought", "内心", "想法"),
+      };
+    }).filter(Boolean) as CheckPhoneBrowserPayload["history"];
+  const bookmarks = firstArray("bookmarks", "favorites", "saved", "收藏夹", "收藏记录", "收藏")
+    .map((item, index) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const entry = item as Record<string, unknown>;
+      const title = value(entry, "title", "name", "pageTitle", "标题", "网页标题");
+      if (!title) return null;
+      return {
+        id: value(entry, "id", "收藏ID") || `bookmark${index + 1}`,
+        title,
+        urlLabel: value(entry, "urlLabel", "url", "link", "website", "网址", "链接", "网站") || "未记录网址",
+        categoryLabel: value(entry, "categoryLabel", "category", "分类", "类别") || "收藏",
+        content: value(entry, "content", "description", "summary", "内容", "简介"),
+        reason: value(entry, "reason", "saveReason", "收藏原因", "原因"),
+      };
+    }).filter(Boolean) as CheckPhoneBrowserPayload["bookmarks"];
+  if (!history.length && !bookmarks.length) return null;
+  return {
+    headerTitle: value(record, "headerTitle", "页面标题") || "浏览器",
+    headerSubtitle: value(record, "headerSubtitle", "副标题") || "历史记录与收藏夹",
+    history: history.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    bookmarks,
+  };
+}
 
+function parseBrowserLooseFields(block: string): Record<string, string> {
+  // First keep the legacy [标题]... format; additionally accept 标题: ...,
+  // - 标题：..., **标题**: ... and multi-line fields.
+  const fields: Record<string, string> = {};
+  let current = "";
+  for (const raw of block.replace(/\r/g, "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const match = line.match(/^(?:[-*•]\s*)?(?:\[([^\]]+)\]|\*\*([^*]+)\*\*|([^：:]{1,16}))\s*[：:]?\s*(.*?)\s*$/);
+    const name = (match?.[1] || match?.[2] || match?.[3] || "").trim();
+    if (match && /^(标题|网页标题|名称|网址|网站|链接|URL|时间|访问时间|内容|简介|摘要|情境|当时情境|内心|想法|分类|类别|收藏原因|原因)$/i.test(name)) {
+      current = name; fields[current] = match[4] || "";
+    } else if (current) fields[current] = `${fields[current]}\n${line}`.trim();
+  }
+  return fields;
+}
 
+function parseBrowserBlockPayload(text: string): PhoneBlockParseResult {
+  const source = stripJsonWrapperNoise(text).replace(/\r/g, "").trim();
+  if (!source) return { parsed: null, sanitizedCandidate: "", parseMode: "failed", parseError: "LLM 返回为空" };
+  // Models sometimes return a perfectly usable JSON object instead of tagged blocks.
+  const json = parseCheckPhoneJson(source);
+  if (normalizeBrowserPayload(json.parsed)) {
+    return { parsed: json.parsed, sanitizedCandidate: json.sanitizedCandidate, parseMode: json.parseMode === "raw" ? "sanitized" : json.parseMode };
+  }
+  const headings = [...source.matchAll(/^\s{0,3}#{1,3}\s*(历史记录|浏览记录|浏览历史|历史|收藏夹|书签|收藏记录|收藏)\s*[：:]*\s*$/gm)];
+  const sections: Record<string, string[]> = { history: [], bookmarks: [] };
+  const isHistory = (name: string) => /历史|浏览/.test(name);
+  if (headings.length) {
+    for (let i = 0; i < headings.length; i++) {
+      const current = headings[i];
+      const start = (current.index ?? 0) + current[0].length;
+      const end = headings[i + 1]?.index ?? source.length;
+      sections[isHistory(current[1]) ? "history" : "bookmarks"].push(source.slice(start, end));
+    }
+  } else {
+    // Some models omit the section headings but still output ##记录1 / ##收藏1.
+    sections.history.push(source);
+    sections.bookmarks.push(source);
+  }
+  const collect = (parts: string[], kind: "history" | "bookmarks") => {
+    const result: Record<string, string>[] = [];
+    const entryPattern = kind === "history"
+      ? /^\s{0,3}(?:#{2,5}\s*)?(?:记录|历史记录|浏览记录|浏览|history)\s*[#：:.-]?\s*(\d+)?(?:[.、：:]\s*[^\n]*)?\s*$/gim
+      : /^\s{0,3}(?:#{2,5}\s*)?(?:收藏|书签|bookmark)\s*[#：:.-]?\s*(\d+)?(?:[.、：:]\s*[^\n]*)?\s*$/gim;
+    for (const part of parts) {
+      const matches = [...part.matchAll(entryPattern)];
+      if (!matches.length) {
+        // Without a section heading, the opposite kind of entry must not leak
+        // into this list (e.g. ##记录1 is not a bookmark).
+        const opposite = kind === "history" ? /(?:#{2,5}\s*)?(?:收藏|书签|bookmark)\s*\d+/i
+          : /(?:#{2,5}\s*)?(?:记录|历史记录|浏览记录|history)\s*\d+/i;
+        if (opposite.test(part)) continue;
+        const fields = parseBrowserLooseFields(part);
+        if (fields["标题"] || fields["网页标题"] || fields["名称"]) result.push(fields);
+        continue;
+      }
+      for (let i = 0; i < matches.length; i++) {
+        const start = (matches[i].index ?? 0) + matches[i][0].length;
+        const end = matches[i + 1]?.index ?? part.length;
+        const fields = parseBrowserLooseFields(part.slice(start, end));
+        if (fields["标题"] || fields["网页标题"] || fields["名称"]) result.push(fields);
+      }
+    }
+    return result;
+  };
+  const history = collect(sections.history, "history").map((fields, index) => ({
+    id: `history${index + 1}`, title: fields["标题"] || fields["网页标题"] || fields["名称"] || "",
+    urlLabel: fields["网址"] || fields["URL"] || fields["网站"] || fields["链接"] || "",
+    createdAt: fields["时间"] || fields["访问时间"] || "",
+    content: fields["内容"] || fields["简介"] || fields["摘要"] || "",
+    context: fields["情境"] || fields["当时情境"] || "", innerThought: fields["内心"] || fields["想法"] || "",
+  }));
+  const bookmarks = collect(sections.bookmarks, "bookmarks").map((fields, index) => ({
+    id: `bookmark${index + 1}`, title: fields["标题"] || fields["网页标题"] || fields["名称"] || "",
+    urlLabel: fields["网址"] || fields["URL"] || fields["网站"] || fields["链接"] || "",
+    categoryLabel: fields["分类"] || fields["类别"] || "收藏",
+    content: fields["内容"] || fields["简介"] || "",
+    reason: fields["收藏原因"] || fields["原因"] || "",
+  }));
+  const parsed = { headerTitle: "浏览器", headerSubtitle: "历史记录与收藏夹", history, bookmarks };
+  return { parsed, sanitizedCandidate: source, parseMode: "sanitized",
+    ...(!history.length && !bookmarks.length ? { parseError: "未识别到有效的浏览记录或收藏条目" } : {}),
+  };
+}
 
+export async function generateCheckPhoneBrowser(
+  characterId: string,
+  previousPayload?: CheckPhoneBrowserPayload | null,
+  previousUpdatedAt?: string,
+): Promise<{
+  payload: CheckPhoneBrowserPayload | null;
+  summary: string;
+  error?: string;
+  debugRawOutput?: string;
+  debugSanitizedOutput?: string;
+  debugParseMode?: "raw" | "sanitized" | "failed";
+  debugParseError?: string;
+  debugNormalizeError?: string;
+}> {
+  // The first-page browser history/bookmarks are regular Check Phone snapshots.
+  // The second-page specialty site alone uses the dedicated checkphone_browser binding.
+  const { apiConfig, preset, worldBooks, regexes } = resolveCheckPhoneConfigs(characterId);
+  if (!apiConfig) return { payload: null, summary: "", error: "未找到可用的 API 配置", debugRawOutput: "", debugParseMode: "failed" };
 
+  try {
+    const messages = await buildCheckPhoneAppMessages(characterId, "browser", preset, worldBooks, regexes, {
+      snapshotSummary: previousPayload ? formatSnapshotSummary(previousPayload) : "",
+      lastRefreshAt: previousUpdatedAt ?? "",
+    });
+    messages.push({role:"user",content:"普通浏览器历史与收藏应体现角色自己的兴趣、职业、生活琐事、长期习惯和独立检索。近期聊天只是可选参考，不能整批复述当前Chat；没有证据的细节只作合理模拟，不当作已发生的真实经历。历史和收藏分别生成，收藏应有长期价值，不要求与本轮对话相关。请遵守原有输出字段格式。"});
+    const rawOutput = await sendLLMRequest(
+      apiConfig,
+      preset,
+      messages,
+      regexes,
+      { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
+      { skipOutputRegex: true, appId: "checkphone_browser" },
+    );
+
+    if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
+    const { parsed, sanitizedCandidate, parseMode, parseError } = parseBrowserBlockPayload(rawOutput);
+    const payload = normalizeBrowserPayload(parsed);
+    if (!payload) {
+      return {
+        payload: null,
+        summary: "",
+        error: "无法解析普通浏览器记录：没有识别到带标题的历史记录或收藏条目",
+        debugRawOutput: rawOutput,
+        debugSanitizedOutput: sanitizedCandidate,
+        debugParseMode: parseMode,
+        debugParseError: parseError || undefined,
+      };
+    }
+    return {
+      payload,
+      summary: formatSnapshotSummary(payload),
+      debugSanitizedOutput: parseMode === "sanitized" ? sanitizedCandidate : undefined,
+      debugParseMode: parseMode,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "生成失败";
+    return { payload: null, summary: "", error: message, debugRawOutput: "", debugParseMode: "failed", debugParseError: message };
+  }
+}
 
 function slugifyCheckPhoneId(value: string, fallback: string): string {
   const ascii = value
@@ -7744,6 +8255,10 @@ function parseCheckPhoneBatchAppOutput(
       parsed = parseMessagesBlockPayload(rawOutput).parsed;
       payload = normalizeMessagesPayload(parsed);
       if (payload) payload = mergeSmsIntoCheckPhone(characterId, payload as CheckPhoneMessagesPayload, true);
+      break;
+    case "browser":
+      parsed = parseBrowserBlockPayload(rawOutput).parsed;
+      payload = normalizeBrowserPayload(parsed);
       break;
     case "photos":
       parsed = parsePhotosBlockPayload(rawOutput).parsed;

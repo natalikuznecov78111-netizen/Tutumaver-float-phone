@@ -124,7 +124,7 @@ export function CharacterComputerPage({ characterId, characterName, onClose }: {
 
     return (
         <div style={{ position: "absolute", inset: 0, zIndex: 9999, background: "var(--c-page-body-bg, #ffffff)" }}>
-            <PageShell title={title} onBack={() => { if (atRoot) onClose(); else void load(parentOf(path)); }}>
+            <PageShell className="lab-chat-settings" title={title} onBack={() => { if (atRoot) onClose(); else void load(parentOf(path)); }}>
                 <div className="page-menu chat-info-menu" style={{ paddingTop: 12 }}>
                     {readySave && (
                         <div className="menu-group">

@@ -307,7 +307,7 @@ export function loadShoppingState(): ShoppingState {
         const item = value as Partial<ShoppingCustomCategory>;
         const id = cleanText(item.id, 80), title = cleanText(item.title, 60);
         if (!id || !title) return null;
-        return { id, title, subtitle: cleanText(item.subtitle, 160), mode: item.mode === "food" ? "food" : "shop", match: item.match === "brand" || item.match === "store" ? item.match : "type" } as ShoppingCustomCategory;
+        return { id, title, subtitle: cleanText(item.subtitle, 160), generationPrompt: cleanText(item.generationPrompt, 6000), mode: item.mode === "food" ? "food" : "shop", match: item.match === "brand" || item.match === "store" ? item.match : "type" } as ShoppingCustomCategory;
       }).filter((item): item is ShoppingCustomCategory => Boolean(item)).slice(0, 50) : [],
     };
   } catch {

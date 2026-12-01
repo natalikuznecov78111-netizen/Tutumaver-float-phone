@@ -15,7 +15,7 @@ import type {
 import { generateCheckPhoneMessages } from "@/lib/checkphone-engine";
 import { clearPhoneSnapshot, loadPhoneSnapshot, savePhoneSnapshot } from "@/lib/checkphone-storage";
 import { formatChatUiTime } from "@/lib/chat-time";
-import { mergeSmsIntoCheckPhone } from "@/lib/sms-checkphone";
+import { checkPhoneSmsDisplay, mergeSmsIntoCheckPhone } from "@/lib/sms-checkphone";
 import { SMS_EVENT } from "@/lib/sms-storage";
 import { CheckPhoneDebugErrorCard } from "./checkphone-debug-error-card";
 import { normalizeBilingualTextInput, splitBilingualText } from "@/lib/bilingual-text";
@@ -140,6 +140,9 @@ export function CheckPhoneMessagesPage({ character, onBack }: CheckPhoneMessages
   }
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [visibleCount, setVisibleCount] = useState(10);
+  const [showBlocked, setShowBlocked] = useState(false);
+  useEffect(() => { setVisibleCount(10); setShowBlocked(false); }, [character.id, searchQuery]);
   const [smsRevision, setSmsRevision] = useState(0);
   useEffect(() => { const changed = () => setSmsRevision(v => v + 1); window.addEventListener(SMS_EVENT, changed); window.addEventListener(COMMUNICATIONS_UPDATED_EVENT, changed); return () => { window.removeEventListener(SMS_EVENT, changed); window.removeEventListener(COMMUNICATIONS_UPDATED_EVENT, changed); }; }, []);
 
@@ -155,6 +158,9 @@ export function CheckPhoneMessagesPage({ character, onBack }: CheckPhoneMessages
         t.messages.some((m) => m.text.toLowerCase().includes(q)),
     );
   }, [allThreads, searchQuery]);
+  const display = useMemo(() => checkPhoneSmsDisplay(threads), [threads]);
+  const hasMoreThreads = visibleCount < display.normal.length;
+  const shownThreads = display.normal.slice(0, visibleCount);
   const selectedThread = useMemo(
     () => threads.find((thread) => thread.id === selectedThreadId) ?? null,
     [threads, selectedThreadId],
@@ -260,7 +266,7 @@ export function CheckPhoneMessagesPage({ character, onBack }: CheckPhoneMessages
 
         {payload && !selectedThread && (
           <div className="cp-messages-thread-list">
-            {threads.map((thread) => (
+            {[...shownThreads, ...(!hasMoreThreads && showBlocked ? display.blocked : [])].map((thread) => (
               <button
                 key={thread.id}
                 type="button"
@@ -285,6 +291,12 @@ export function CheckPhoneMessagesPage({ character, onBack }: CheckPhoneMessages
                 <ChevronRight size={16} strokeWidth={2.2} className="cp-message-thread-arrow" />
               </button>
             ))}
+            {hasMoreThreads && <button type="button" className="cp-message-thread-card" onClick={() => setVisibleCount(count => count + 10)}>查看更多</button>}
+            {!hasMoreThreads && display.blocked.length > 0 && (
+              <button type="button" className="cp-message-thread-card" aria-expanded={showBlocked} onClick={() => setShowBlocked(value => !value)}>
+                {showBlocked ? "收起已拦截的虚拟号码" : `已拦截的虚拟号码（${display.blocked.length}）`}
+              </button>
+            )}
           </div>
         )}
 

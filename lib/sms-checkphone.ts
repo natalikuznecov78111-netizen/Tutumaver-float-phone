@@ -3,12 +3,10 @@ import type { CheckPhoneMessagesPayload, CheckPhoneMessageThread } from "./check
 import { loadSms } from "./sms-storage";
 import { resolveUserIdentity } from "./settings-storage";
 
-/** Ten rows are a view of the phone, never its full database. Real conversation gets one slot;
- * virtual numbers share at most two. The remaining slots stay available to generated life. */
 export function mergeSmsIntoCheckPhone(characterId: string, payload: CheckPhoneMessagesPayload, commit = false): CheckPhoneMessagesPayload {
   const state = loadSms();
   const virtual = state.threads.filter(t => t.characterId === characterId && t.identityId !== "real" && state.messages.some(m => m.threadId === t.id && m.delivered))
-    .sort((a,b) => b.updatedAt-a.updatedAt).slice(0, 2);
+    .sort((a,b) => b.updatedAt-a.updatedAt);
   const real = state.threads.find(t => t.characterId === characterId && t.identityId === "real" && state.messages.some(m => m.threadId === t.id && m.delivered));
   const selected = [...(real ? [real] : []), ...virtual];
   const projected: CheckPhoneMessageThread[] = selected.map(t => {
@@ -18,6 +16,46 @@ export function mergeSmsIntoCheckPhone(characterId: string, payload: CheckPhoneM
     return { id: `sms:${t.id}`, sender: label, preview: last.original, timeLabel: new Date(last.createdAt).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}), kind: "personal", messages: records.map(m => ({ id:m.id, text:m.original, translated:m.direction==="incoming" && m.translated!==m.original ? m.translated : undefined, timeLabel:new Date(m.createdAt).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"}), direction: m.direction === "outgoing" ? "incoming" : "outgoing" })) };
   });
   const generated = sharedCommunicationRows(characterId,"sms",payload.threads.filter(t => !t.id.startsWith("sms:") && !isUserCommunicationName(characterId,t.sender)), commit);
-  const limit = Math.max(10, projected.length + generated.filter(t => t.id.startsWith("shared:")).length);
-  return { ...payload, threads: [...projected, ...generated.slice(0, limit-projected.length)], featuredThreadId: projected[0]?.id ?? generated[0]?.id };
+  return { ...payload, threads: [...projected, ...generated], featuredThreadId: projected[0]?.id ?? generated[0]?.id };
+}
+
+/** Display limits apply at read time, after the full snapshot has been saved. */
+export function checkPhoneSmsDisplay(threads: CheckPhoneMessageThread[]) {
+  const native = new Map(loadSms().threads.map(thread => [`sms:${thread.id}`, thread]));
+  const seen = new Set<string>();
+  const normal: CheckPhoneMessageThread[] = [];
+  const blocked: CheckPhoneMessageThread[] = [];
+  let virtualCount = 0;
+  const generatedCount = threads.filter(thread => !native.has(thread.id)).length;
+  const activeVirtualLimit = 25 - Math.min(15, generatedCount);
+  function timestamp(thread: CheckPhoneMessageThread) {
+    const original = native.get(thread.id);
+    if (original) return original.updatedAt;
+    const label = thread.timeLabel.trim();
+    const time = label.match(/^(\d{1,2}):(\d{2})$/);
+    if (time) {
+      const date = new Date();
+      date.setHours(Number(time[1]), Number(time[2]), 0, 0);
+      return date.getTime();
+    }
+    return Date.parse(label) || 0;
+  }
+  for (const thread of [...threads].sort((left, right) => timestamp(right) - timestamp(left))) {
+    const source = native.get(thread.id);
+    const key = source?.identityId !== "real" && source?.number ? `virtual:${source.number}` : thread.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (source && source.identityId !== "real") {
+      if (source.blockedByCharacter) {
+        blocked.push(thread);
+        continue;
+      }
+      // Keep some ordinary conversation slots available even with many active virtual numbers.
+      if (virtualCount >= activeVirtualLimit) continue;
+      virtualCount++;
+    }
+    normal.push(thread);
+  }
+  const visible = normal.slice(0, blocked.length ? 24 : 25);
+  return { normal: visible, blocked: blocked.slice(0, 25 - visible.length) };
 }

@@ -1,20 +1,7 @@
-import {cityEntries,loadCity,saveCity,type CityEntry} from './icity-store';
-import {createOrGetSession,pushChatMessage} from './chat-storage';
+import {type CityEntry} from './icity-store';
+import {pushChatMessage} from './chat-storage';
 import {requestReverseJson,reverseLineText,type ReverseLine} from './reverse-phone-prompt';
 import {activeReverse} from './reverse-phone-state';
-export async function attemptCityPeek(entryId:string){
- const s=loadCity(),e=cityEntries(s).find(e=>e.id===entryId);if(!e||e.author==='user'||e.visibility!=='private')return false;
- s.peek=s.peek||{};const prior=s.peek[e.id];if(prior?.opened)return true;if(prior&&Date.now()-prior.at<24*3600000)throw Error('这篇日记今天已经试过了，先别再碰它。');
- const found=Math.random()<.25;s.peek[e.id]={at:Date.now(),opened:!found,found};saveCity(s);
- if(found){
-  const session=createOrGetSession(e.author);
-  if(session){pushChatMessage({sessionId:session.id,role:'system',content:`user尝试偷看你的iCity私密日记「${e.title||'未命名日记'}」（${e.createdAt}，ID:${e.id}），被你发现，偷看失败；user没有读到正文。你知道自己的日记内容，但可以决定交代多少、拒绝或不告诉。不要自动公布全文。`});
-   window.dispatchEvent(new CustomEvent('chat-messages-updated',{detail:{sessionId:session.id}}));
-   const r=await requestReverseJson(e.author,`刚发现user试图偷看你这篇私密日记但失败：${JSON.stringify({title:e.title,text:e.text})}。根据人设和已有关系自然回应，可交代可不告诉；不强制质问。只返回JSON {"messages":[{"original":"独立台词，可空","translation":"译文"}]}。`,undefined,[],'icity') as {messages?:ReverseLine[]};
-   for(const line of r.messages||[])if(line.original.trim())pushChatMessage({sessionId:session.id,role:'assistant',content:reverseLineText(line)});window.dispatchEvent(new CustomEvent('chat-messages-updated',{detail:{sessionId:session.id}}));
-  }
- }return !found;
-}
 export type CityAccessPrompt={entryId:string;attempt:number;owner:string};
 export const CITY_ACCESS='icity-access-prompt',CITY_ANSWER='icity-access-answer';
 let access:CityAccessPrompt|null=null;

@@ -1,3 +1,6 @@
+import { autoArchiveEndedCall } from './chat-call-archives';
+import { withoutFaceActionQuote } from './chat-face-to-face';
+import { chatGiftSourceLabel } from './chat-gift-label';
 import type { SocialMedia } from './social-media';
 import {restoreChatListEntry} from './chat-list-entry';
 import type { ForwardedChatRecord } from "./chat-forward";
@@ -45,6 +48,11 @@ export type ChatContact = {
 export type ChatCharacterOutputLanguage = "persona" | "zh" | "ko" | "ja" | "en";
 
 export type ChatSession = {
+    faceToFaceEnabled?: boolean;
+    faceToFaceActions?: boolean;
+    faceToFaceActionPrompt?: string;
+    faceToFaceActionColor?: string;
+    faceToFaceActionSize?: number;
     id: string;
     contactId: string;
     lastMessageId?: string;
@@ -127,6 +135,8 @@ export type NativeToolCallRecord = { id: string; name: string; args: Record<stri
 export type NativeToolResultRecord = { toolCallId: string; name: string; content: string };
 
 export type ChatMessage = {
+    faceToFaceMode?: true;
+    faceToFaceKind?: "speech" | "action";
     id: string;
     sessionId: string;
     role: ChatMessageRole;
@@ -199,16 +209,22 @@ export type ChatMessage = {
         diceFace?: number;        // 骰子点数（1-6），气泡翻滚后定格并与全屏动效一致
         pokeSender?: string;      // 拍一拍发起人名字
         pokeTarget?: string;      // 拍一拍目标名字
+        contactCardCharacterId?: string;
+        contactIntroduction?: boolean;
+        contactIntroductionNote?: string;
         contactCardName?: string; // 名片被推荐人名字（渲染时按推荐人同世界实时解析，未建档也可成卡）
         senderName?: string;      // 转账发起人显示名（群聊）
         recipientId?: string;     // 转账收款人角色 ID
         recipientName?: string;   // 转账收款人显示名
+        snapshotSource?: { app: string; id: string; chapterId?: string };
+        packetClaims?: { recipientId: string; name: string; amount: number; transactionId: string }[];
         claimedBy?: string[];     // 群红包已领取人名列表
         claimedAmounts?: Record<string, number>; // 拼手气红包：每人领取金额
         walletTransactionId?: string; // 发送红包/转账时扣款流水
         walletRefundTransactionId?: string; // 被拒收/退回时退款流水
         walletDepositTransactionId?: string; // 领取红包/转账时入账流水
         currency?: WalletCurrency;
+        giftSource?: "shopping" | "takeout" | "warehouse";
         shoppingGiftId?: string; // 购物订单中的可送礼物实例 ID
         giftOrderId?: string;    // 礼物来源订单 ID
         giftItemId?: string;     // 礼物来源商品 ID
@@ -259,8 +275,14 @@ export type ChatMessage = {
         blacklistEvent?: "block" | "unblock"; // 仿真拉黑系统事件类型（私聊：用户拉黑/解除拉黑角色）
         blacklistCharacterName?: string; // 拉黑事件发生时的角色名（用于事件详情与上下文）
         blacklistUserName?: string;      // 拉黑事件发生时的用户名（用于事件详情与上下文）
+        receiptAnimationPlayed?: boolean;
+        musicTrackId?: string;
+        musicDuration?: number;
+        musicLastPosition?: number;
         musicTitle?: string;      // 音乐标题
         musicArtist?: string;     // 音乐歌手
+        xiaohongshuNoteId?: string;
+        xiaohongshuComments?: import("./xiaohongshu-types").XiaohongshuComment[];
         musicCoverUrl?: string;   // 分享时歌曲在 Music App 中的封面
         xiaohongshuAuthor?: string;       // 小红书分享作者
         xiaohongshuTitle?: string;        // 小红书分享标题
@@ -272,6 +294,8 @@ export type ChatMessage = {
         xiaohongshuCoverIcon?: string;
         xiaohongshuTone?: string;
         callDuration?: string;    // 通话时长（如 05:23）
+        voiceTextExpanded?: boolean; // 本地语音原文展开状态，随消息删除
+        voiceTextEdited?: boolean; // 保留单条语音文字的手动修改，不被原始回复投影覆盖
         voiceDuration?: number;   // 语音条时长（秒）
         synthesizedFromText?: string; // 语音条当前音频对应的合成文本
         memoryContent?: string;   // 记忆写入内容
@@ -310,7 +334,13 @@ export type ChatMessage = {
         appName?: string;
         appCardTitle?: string;
         twitterPostSnapshot?:import("./twitter-storage").TwitterSnapshot;
-        cityDiarySnapshot?: {title:string;text:string;handle:string;photos?:string[]};
+        browserVideoSnapshot?:import("./browser-video-share").BrowserVideoSnapshot;
+        browserShareOperationId?:string;
+        cityDiarySnapshot?: {id?:string;createdAt?:string;translation?:string;title:string;text:string;handle:string;photos?:string[];photoDescriptions?:string[]};
+        snapshotImageUrls?: string[]; // Resolved only on the model-request copy.
+        snapshotVisionOmitted?: boolean;
+        novelChapterSnapshot?: import("./shared-snapshot").NovelChapterSnapshot;
+        weverseReplaySnapshot?: import("./shared-snapshot").WeverseReplaySnapshot;
         appCardBody?: string;
         appCardSummary?: string;
         appCardTone?: string;
@@ -399,6 +429,7 @@ export function resolveMeetingInviteCardConfig(settings?: ChatAppSettings): Meet
 }
 
 export type ChatAppSettings = {
+    callVisualAppearance?: import('./chat-call-appearance').CallVisualSettings;
     globalAppBackground?: string; // base64 or URL
     /** 私聊内“我的头像”默认值；单独会话头像优先 */
     globalChatUserAvatar?: string;
@@ -416,7 +447,8 @@ export type ChatAppSettings = {
     globalVisionImagePromptLimit?: number;
     timeAware?: boolean; // When true, inject timestamps into prompt so AI knows message timing (default: true)
     promptViewerEnabled?: boolean; // When true, show the floating prompt viewer entry
-    quickActionEnabled?: boolean; // When true, show the floating quick action entry
+    quickActionEnabled?: boolean;
+    errorDiagnosticsEnabled?: boolean; // Opt-in error diagnostics // When true, show the floating quick action entry
     browserNotificationsEnabled?: boolean; // When true, send browser Notification API alerts when page is hidden
     enterToSendEnabled?: boolean; // When true, Enter sends chat input and Shift+Enter inserts a newline
     callVibrationEnabled?: boolean; // 语音/视频来电等待接听时循环振动（默认开；iOS 网页不支持振动则无效果）
@@ -699,6 +731,7 @@ export function getChatMessagePreview(msg: ChatMessage): string {
         return title ? `[${appName}] ${title}` : `[${appName}]`;
     }
 
+    if (msg.mediaType === "gift") return `[${chatGiftSourceLabel(msg.mediaData)}]`;
     if (msg.mediaType) return MEDIA_PREVIEW_MAP[msg.mediaType] || `[${msg.mediaType}]`;
 
     // Silent thought/status: empty content + folded panel → "♥"
@@ -1477,7 +1510,7 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
     createdAt?: string;
 }): ChatMessage {
     let newMsg: ChatMessage = {
-        ...msg,
+        ...(msg.mediaType === "quote" ? withoutFaceActionQuote(msg, _messagesCache.filter(message => message.sessionId === msg.sessionId)) : msg),
         id: createMessageId(),
         createdAt: msg.createdAt || new Date().toISOString(),
         order: getNextMessageOrder(msg.sessionId),
@@ -1532,6 +1565,29 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
         newMsg.mediaData = { ...newMsg.mediaData, takeoutDestination: paymentSession?.userTakeoutLocation?.trim(), recipientName: "我" };
     }
 
+    if (paymentSession?.isGroup && (newMsg.mediaType === "payment_request" || newMsg.mediaType === "accept_payment_request" || newMsg.mediaType === "decline_payment_request")) {
+        return { ...newMsg, content: "", mediaType: undefined, mediaData: undefined, status: "rejected" };
+    }
+
+    if (paymentSession?.isGroup && newMsg.mediaType === "transfer" && newMsg.role === "assistant") {
+        const identity = resolveUserIdentity(undefined, "group_chat");
+        const name = newMsg.mediaData?.recipientName;
+        const recipient = loadCharacters().find(c => paymentSession.participantIds?.includes(c.id) && c.name === name);
+        const toUser = !paymentSession.isSpectator && !!name && [identity?.name, "你", "用户", "{{user}}"].includes(name);
+        if (!recipient && !toUser) return { ...newMsg, content: "", mediaType: undefined, mediaData: undefined, status: "rejected" };
+        newMsg.mediaData = { ...newMsg.mediaData, senderName: newMsg.senderName,
+            recipientId: recipient?.id || `user:${identity?.id || "default"}`, recipientName: recipient?.name || identity?.name || "你" };
+    }
+
+    if (paymentSession?.isGroup && newMsg.mediaType === "red_packet") {
+        const d = newMsg.mediaData || {};
+        const units = d.currency === "JPY" || d.currency === "KRW" ? 1 : 100;
+        const count = Number(d.count || 1), total = Number(d.amount || 0);
+        if (!Number.isSafeInteger(count) || count < 1 || !Number.isFinite(total) || Math.round(total * units) < count) {
+            return { ...newMsg, content: "", mediaType: undefined, mediaData: undefined, status: "rejected" };
+        }
+    }
+
     // AI-created money cards and priced gifts/food use the same character ledger.
     if (typeof window !== "undefined" && newMsg.role === "assistant" && newMsg.status !== "rejected"
         && (newMsg.mediaType === "red_packet" || newMsg.mediaType === "transfer" || newMsg.mediaType === "gift") && !newMsg.mediaData?.walletTransactionId) {
@@ -1560,11 +1616,18 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
 
     _messagesCache.push(newMsg);
     dbPutMessage(newMsg);
+    // Automatic archiving is text-only and separate from AI context.
+    if (newMsg.mediaData?.callEvent === "end" || /(?:挂断了|拒绝了|取消了)(?:群)?(?:语音|视频)通话|(?:语音|视频)通话已结束/.test(newMsg.content)) {
+        autoArchiveEndedCall(newMsg, _messagesCache);
+    }
     resolvePendingAvatarRecommendation(newMsg);
 
     // Auto update session last message only for records that can produce a list preview.
     // 优化：直接增量更新内存会话缓存并异步写单条，避免每次发送都走 loadChatSessions +
     // saveChatSessions 触发全量会话预览重算（会话/消息多了以后会明显卡顿）。
+    if (newMsg.mediaType === "music_share" && !newMsg.mediaData?.musicTrackId) {
+        void import("./music-card-data").then(module => module.bindMusicCard(newMsg));
+    }
     const preview = getChatMessagePreview(newMsg);
     const sessIdx = _sessionsCache.findIndex(s => s.id === msg.sessionId);
     if (sessIdx !== -1 && isSessionPreviewCandidate(newMsg)) {
@@ -2069,6 +2132,11 @@ export function clearChatSessionMessages(sessionId: string) {
 function dispatchDeletedMessages(messages: ChatMessage[]): void {
     if (typeof window === "undefined" || messages.length === 0) return;
     window.dispatchEvent(new CustomEvent(CHAT_MESSAGES_DELETED_EVENT, { detail: { messages } }));
+    // Run after deletion using a dynamic import to avoid a chat-storage circular dependency.
+    // Only card-created world relations are removed; independent links are untouched.
+    if (messages.some(m => m.mediaType === "contact_card" && m.mediaData?.contactIntroduction)) {
+        void import("./contact-introduction").then(module => module.unlinkDeletedIntroductionCards(messages));
+    }
     for (const message of messages) {
         emitChatPluginEvent("message.deleted", { id: message.id, sessionId: message.sessionId });
     }
@@ -2231,6 +2299,17 @@ export function updateMessageMediaStatus(messageId: string, newStatus: "pending"
     }
 }
 
+/** Persist the last valid position on each fixed-song message, including unmounted cards. */
+export function syncSharedMusicPosition(trackId: string, position: number, duration: number) {
+    if (!trackId || !Number.isFinite(position) || position < 0) return;
+    for (const message of _messagesCache) {
+        if (message.mediaType !== "music_share" || message.mediaData?.musicTrackId !== trackId) continue;
+        message.mediaData = { ...message.mediaData, musicLastPosition: position,
+            ...(Number.isFinite(duration) && duration > 0 ? { musicDuration: duration } : {}) };
+        dbPutMessage(message);
+    }
+}
+
 /** Update the full mediaData of a message (for group red packet claims, etc.). */
 export function updateMessageMediaData(messageId: string, data: ChatMessage["mediaData"]) {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
@@ -2257,30 +2336,23 @@ export async function persistMessageVoiceAudio(
     messageId: string,
     mediaUrl: string,
     synthesizedFromText: string,
+    voiceDuration?: number,
 ): Promise<void> {
+    // All hydrated messages are cached across sessions. Never recreate a deleted message.
+    const original = _messagesCache.find(m => m.id === messageId);
+    if (!original || original.mediaType !== "audio" || original.isRetracted) throw new Error("语音消息已不存在");
+    const withAudio = (m: ChatMessage): ChatMessage => ({
+        ...m, mediaUrl, mediaData: { ...m.mediaData, synthesizedFromText, voiceDuration },
+    });
+    // Await the actual write before replacing the old audio in memory.
+    const next = withAudio(original);
+    await chatDb.messages.put(next);
     const idx = _messagesCache.findIndex(m => m.id === messageId);
-    if (idx !== -1) {
-        const next = {
-            ..._messagesCache[idx],
-            mediaUrl,
-            mediaData: { ..._messagesCache[idx].mediaData, synthesizedFromText },
-        };
-        _messagesCache[idx] = next;
-        dbPutMessage(next);
-        return;
-    }
-    try {
-        const stored = await chatDb.messages.get(messageId);
-        if (stored) {
-            await chatDb.messages.put({
-                ...stored,
-                mediaUrl,
-                mediaData: { ...stored.mediaData, synthesizedFromText },
-            });
-        }
-    } catch (err) {
-        console.warn("[ChatDB] persist voice audio failed:", err);
-    }
+    if (idx < 0 || _messagesCache[idx].isRetracted || _messagesCache[idx].mediaType !== "audio") throw new Error("语音消息已不存在");
+    const current = _messagesCache[idx];
+    const merged = current === original ? next : withAudio(current);
+    if (current !== original) dbPutMessage(merged);
+    _messagesCache[idx] = merged;
 }
 
 export function updateChatMessage(
@@ -2413,6 +2485,8 @@ export function replaceMessageWithParts(
             sessionId: original.sessionId,
             role: original.role,
             content: parts[i].content,
+            faceToFaceMode: original.faceToFaceMode,
+            faceToFaceKind: original.faceToFaceKind,
             mediaType: parts[i].mediaType,
             origin: original.origin,
             mediaData: parts[i].mediaData,
@@ -2460,6 +2534,10 @@ export function replaceResponseBatchWithParts(
     },
 ): ChatMessage[] {
     if (parts.length === 0) return [];
+    if (parts.some(part => part.mediaType === "quote")) {
+        const history = _messagesCache.filter(message => message.sessionId === sessionId);
+        parts = parts.map(part => withoutFaceActionQuote(part, history));
+    }
 
     const batchMessages = _loadAllMessages()
         .filter(m => m.sessionId === sessionId && m.responseBatchId === responseBatchId)
@@ -2481,6 +2559,8 @@ export function replaceResponseBatchWithParts(
         sessionId,
         role: firstMessage.role,
         content: part.content,
+        faceToFaceMode: firstMessage.faceToFaceMode,
+        faceToFaceKind: firstMessage.faceToFaceMode ? (part.content.startsWith("【现场动作】") && part.content.endsWith("【/现场动作】") ? "action" : "speech") : undefined,
         mediaType: part.mediaType,
         origin: firstMessage.origin,
         mediaData: part.mediaData,
@@ -2567,6 +2647,8 @@ export function replaceGroupResponseRound(
     editableResponseText: string,
     messages: Array<{
         content: string;
+        faceToFaceMode?: true;
+        faceToFaceKind?: ChatMessage["faceToFaceKind"];
         mediaType?: ChatMessage["mediaType"];
         mediaData?: ChatMessage["mediaData"];
         rawResponseText?: string;
@@ -2582,6 +2664,10 @@ export function replaceGroupResponseRound(
     }>,
 ): ChatMessage[] {
     if (messages.length === 0) return [];
+    if (messages.some(message => message.mediaType === "quote")) {
+        const history = _messagesCache.filter(message => message.sessionId === sessionId);
+        messages = messages.map(message => withoutFaceActionQuote(message, history));
+    }
 
     const roundMessages = _loadAllMessages()
         .filter(m => m.sessionId === sessionId && m.responseRoundId === responseRoundId)
@@ -2603,6 +2689,8 @@ export function replaceGroupResponseRound(
         sessionId,
         role: firstMessage.role,
         content: msg.content,
+        faceToFaceMode: firstMessage.faceToFaceMode ?? messages.find(m=>m.faceToFaceMode)?.faceToFaceMode,
+        faceToFaceKind: msg.faceToFaceKind,
         mediaType: msg.mediaType,
         origin: firstMessage.origin,
         mediaData: msg.mediaData,

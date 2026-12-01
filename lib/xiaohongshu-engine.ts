@@ -1,3 +1,4 @@
+import { publicLiveContext } from "./worldline-storage";
 import { getChatImageFromIndexedDB } from "./chat-asset-storage";
 import { ChatEngineError, previewMessagesForApi, sendLLMRequest } from "./chat-engine";
 import { loadCharacters } from "./character-storage";
@@ -1069,7 +1070,7 @@ async function resolveCharacterAssemblerInput(
   const apiConfig = activeSlot.apiConfigId
     ? loadApiConfigs().find(config => config.id === activeSlot.apiConfigId) ?? null
     : null;
-  const presets = loadPresets();
+  const presets = loadPresets(characterId);
   let preset = activeSlot.presetId ? presets.find(item => item.id === activeSlot.presetId) ?? null : null;
   if (!preset) preset = presets.find(item => item.builtIn) ?? null;
   const worldBooks = (activeSlot.worldBookIds || [])
@@ -1124,6 +1125,7 @@ export async function generateXiaohongshuNpcFeed(
     ),
     formatNpcFeedUserContext(userIpLocation),
     formatFollowedAccountsForPrompt(followedAccounts),
+    publicLiveContext("xiaohongshu"),
     "这次内容流以网友自己的生活、经验分享和兴趣为主，近期公开进展可自然融入相关笔记，涉及历史时衔接最新状态。",
     `最近笔记主题供避重：${loadXiaohongshuState().notes.slice(-24).map(note=>`${note.title}：${note.body.slice(0,70)}`).join("；").slice(0,2200)||"无"}`,
   ].filter(Boolean).join("\n\n");
@@ -1284,6 +1286,8 @@ export async function generateXiaohongshuNpcMoreComments(
     "",
     "<xiaohongshu_note_comment_context>",
     commentContext,
+    '本轮批量续写讨论；只把以下尚待回应的用户评论当作新输入，可自然选择回应或闲聊，不机械逐条作答，不重复回复已处理的旧输入。普通网友不得冒充角色或用户。回复链优先使用真实评论ID。',
+    ...note.comments.filter(c=>c.authorType==='user'&&c.pendingReply&&c.npcReplyPending).map(c=>`待回应 [评论ID]${c.id} [回复目标]${c.replyToCommentId||'主帖'} [内容]${c.text}`),
     "</xiaohongshu_note_comment_context>",
     note.imageAssetId && !note.imageDescription ? "该笔记有真实图片；如果你无法看到图片，请只根据标题、正文、TAG 与评论区上下文生成更多评论。" : "",
   ].filter(Boolean).join("\n");

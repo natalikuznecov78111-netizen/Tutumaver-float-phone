@@ -1393,7 +1393,7 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
 
     return (
       <>
-        <PageShell title="离线推送" onBack={onBack} className="absolute inset-0 z-[100]">
+        <PageShell title="离线推送" onBack={onBack} className="absolute inset-0 z-[100] lab-chat-settings">
             <div className="page-menu profile-settings-menu">
                 {(
                     <>
@@ -1577,7 +1577,7 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
                                     className="w-[64px] text-right border-none outline-none ts-13 text-[var(--c-text)] bg-transparent"
                                     value={tmIdleValue}
                                     onChange={e => setTmIdleValue(e.target.value)}
-                                /><span>至</span><input type="number" min={1} className="w-[64px] text-right bg-transparent" value={tmIdleMax} onChange={e=>setTmIdleMax(e.target.value)}/>
+                                /><span>至</span><input type="number" min={1} className="w-[64px] text-right border-none outline-none ts-13 text-[var(--c-text)] bg-transparent" value={tmIdleMax} onChange={e=>setTmIdleMax(e.target.value)}/>
                                 <select
                                     className="border-none outline-none ts-13 text-[var(--c-text)] bg-transparent"
                                     value={tmIdleUnit}

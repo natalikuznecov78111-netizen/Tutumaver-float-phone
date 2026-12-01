@@ -1,4 +1,14 @@
 "use client";
+import {TextImage} from '@/components/media/text-image';
+import {updateChatMessage} from '@/lib/chat-storage';
+
+import { isSingleEmoji, voiceBubbleWidth } from "@/lib/chat-presentation";
+import { CHAT_PAYMENT_LABELS as PAY_UI } from "@/lib/chat-payment-labels";
+import { claimGroupPacket } from "@/lib/group-red-packet";
+import { MusicShareCard } from "./music-share-card";
+import { SharedAppCard } from "./shared-app-card";
+import { WeverseReplayCard } from "./weverse-replay-card";
+import { sharedApp } from "@/lib/shared-snapshot";
 import { primeSpeechAudioElement, speechPlaybackError } from "@/lib/tts-service";
 import {TwitterFrozenCard,TwitterSnapshotWindow} from "@/components/twitter/twitter-sharing";
 import { WeverseLiveInviteCard } from "./weverse-live-invite-card";
@@ -8,15 +18,17 @@ import {ReversePhoneRecord} from "./reverse-phone-overlay";
 import { ForwardedChatBubble } from "./forwarded-chat-record";
 import { chatContactDisplayName, chatPokeDisplayName } from "@/lib/communication-display-name";
 
-import { useState, useEffect, useCallback, useRef, useMemo, memo, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo, memo, type ReactNode, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { findCustomStickerByName, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import { TheqooSnapshotWindow } from "@/components/theqoo/theqoo-snapshot";
-import { ChatMessage, createOrGetSession, loadChatAppSettings, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData } from "@/lib/chat-storage";
+import { ChatMessage, loadChatMessages, createOrGetSession, loadChatAppSettings, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData } from "@/lib/chat-storage";
+import { resolveChatCharacterDisplayName } from "@/lib/chat-profile-storage";
 import { resolveContactCard } from "@/lib/contact-card";
 import { loadCharacters } from "@/lib/character-storage";
 import { CHAT_OPEN_SESSION_EVENT, dispatchOpenAddContact } from "@/lib/chat-notification-events";
+import { ChatFallbackAvatar } from "./chat-fallback-avatar";
 import { ContactCardGenerateFlow } from "@/components/chat/contact-card-generate-flow";
 import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { findStickerByName } from "@/lib/sticker-data";
@@ -61,6 +73,7 @@ interface MessageBubbleProps {
     onMeetingInviteAction?: (msg: ChatMessage, action: "accept" | "decline") => void;
     displayContent?: string;
     defaultTranslationExpanded?: boolean;
+    inlineKktMeta?: ReactNode;
 }
 
 /** 聊天插件自定义消息气泡：把裸 DOM 容器交给注册了该 kind 的插件渲染 */
@@ -104,7 +117,7 @@ function PluginKindBubble({ msg, kind }: { msg: ChatMessage; kind: string }) {
  * Renders a message bubble based on its mediaType.
  * Falls back to ReactMarkdown for plain text messages.
  */
-export const MessageBubble = memo(function MessageBubble({ msg, photoGroup, onUpdate, charName, userName, quoteCharacterName, quoteUserName, isGroup = false, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, onMeetingInviteAction, displayContent, defaultTranslationExpanded = false }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ msg, photoGroup, onUpdate, charName, userName, quoteCharacterName, quoteUserName, isGroup = false, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, onMeetingInviteAction, displayContent, defaultTranslationExpanded = false, inlineKktMeta }: MessageBubbleProps) {
     if (msg.mediaData?.liveVideoId || msg.mediaData?.socialMedia) return <LivePhotoBubble msg={msg} />;
     if (photoGroup && photoGroup.length > 1) return <ChatPhotoDeck messages={photoGroup} onUpdate={onUpdate} characterId={characterId} />;
     switch (msg.mediaType) {
@@ -135,7 +148,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, photoGroup, onUp
             return <DiceBubble msg={msg} />;
         case "quote": {
             const explicitQuotedName = msg.mediaData?.quoteSenderName?.trim();
-            const quotedSenderName = explicitQuotedName
+            const quotedSenderName = (isGroup ? explicitQuotedName : undefined)
                 || (msg.mediaData?.quoteRole === "user"
                     ? (quoteUserName || userName)
                     : msg.mediaData?.quoteRole === "assistant"
@@ -143,26 +156,30 @@ export const MessageBubble = memo(function MessageBubble({ msg, photoGroup, onUp
                         : isGroup
                             ? undefined
                             : (msg.role === "assistant" ? (quoteUserName || userName) : (quoteCharacterName || charName)));
-            return <QuoteBubble msg={msg} quotedSenderName={quotedSenderName} displayContent={displayContent} defaultTranslationExpanded={defaultTranslationExpanded} />;
+            return <QuoteBubble msg={msg} quotedSenderName={quotedSenderName} displayContent={displayContent} defaultTranslationExpanded={defaultTranslationExpanded} inlineKktMeta={inlineKktMeta} />;
         }
         case "music_share":
-            return <MusicShareBubble msg={msg} onPlay={onMusicPlay} />;
+            return <MusicShareCard msg={msg} />;
         case "media_file":
             return <MediaFileBubble msg={msg} onUpdate={onUpdate} characterId={characterId} />;
         case "weverse_live_invite":
             return <WeverseLiveInviteCard message={msg} />;
         case "xiaohongshu_note_share":
-            return <XiaohongshuShareBubble msg={msg} />;
+            return <SharedAppCard message={msg} />;
         case "meeting_invite":
             return <MeetingInviteBubble msg={msg} charName={charName} onAction={onMeetingInviteAction} />;
         case "audio":
             return <VoiceMessageBubble msg={msg} characterId={characterId} onUpdate={onUpdate} defaultTranslationExpanded={defaultTranslationExpanded} />;
         default: {
+            const plainText = displayContent ?? msg.content;
+            if (!msg.mediaType && isSingleEmoji(plainText)) {
+                return <span className="chat-single-emoji" role="img" aria-label={plainText.trim()}>{plainText.trim()}</span>;
+            }
             // 聊天插件自定义消息类型：mediaType = "plugin:<kind>"，由注册插件渲染
             if (msg.mediaType?.startsWith("plugin:")) {
                 return <PluginKindBubble msg={msg} kind={msg.mediaType.slice("plugin:".length)} />;
             }
-            const textBubble = <TextBubble content={displayContent ?? msg.content} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} />;
+            const textBubble = <TextBubble content={displayContent ?? msg.content} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} inlineKktMeta={inlineKktMeta} />;
             return (
                 <>
                     {textBubble}
@@ -181,6 +198,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, photoGroup, onUp
         if (prev.msg.isTyping !== next.msg.isTyping) return false;
         if (prev.msg.mediaData?.status !== next.msg.mediaData?.status) return false;
         if (prev.msg.mediaData?.label !== next.msg.mediaData?.label) return false;
+        if (prev.msg.mediaData?.voiceDuration !== next.msg.mediaData?.voiceDuration || prev.msg.mediaData?.synthesizedFromText !== next.msg.mediaData?.synthesizedFromText) return false;
         if (prev.msg.mediaData?.quoteSenderName !== next.msg.mediaData?.quoteSenderName) return false;
         if (prev.msg.mediaData?.quoteSenderCharacterId !== next.msg.mediaData?.quoteSenderCharacterId) return false;
         if (prev.msg.mediaData?.quoteRole !== next.msg.mediaData?.quoteRole) return false;
@@ -202,6 +220,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, photoGroup, onUp
     if (prev.characterId !== next.characterId) return false;
     if (prev.displayContent !== next.displayContent) return false;
     if (prev.defaultTranslationExpanded !== next.defaultTranslationExpanded) return false;
+    if (prev.inlineKktMeta !== next.inlineKktMeta) return false;
     return true;
 });
 
@@ -692,6 +711,7 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
     className,
     defaultExpanded = false,
     htmlFrameVariant,
+    inlineKktMeta,
     originalLeading,
 }: {
     text: string;
@@ -701,6 +721,7 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
     className?: string;
     defaultExpanded?: boolean;
     htmlFrameVariant?: ChatHtmlFrameVariant;
+    inlineKktMeta?: ReactNode;
     originalLeading?: ReactNode;
 }) {
     const toggleStarted = useRef(0);
@@ -724,9 +745,18 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
 
     return (
         <div className={`chat-bilingual-block ${className ?? ""}`.trim()} role="button" tabIndex={0} aria-expanded={expanded} aria-label="切换中文翻译" onPointerDown={()=>{toggleStarted.current=Date.now();}} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==="Enter"||e.key===" ")){e.preventDefault();setExpanded(v=>!v);}}} onClick={e=>{if(toggleStarted.current&&Date.now()-toggleStarted.current>500)return;const interactive=(e.target as HTMLElement).closest('a,button,input,textarea,select,[contenteditable="true"]');if(interactive&&e.currentTarget.contains(interactive)||window.getSelection()?.toString())return;e.stopPropagation();setExpanded(v=>!v);}}>
-            <div className="chat-bilingual-section" style={originalLeading?{display:"flex",alignItems:"center",gap:6}:undefined}>{originalLeading}
-                {renderContent(bilingual.original, "chat-bilingual-content")}
-            </div>
+            {inlineKktMeta ? (
+                <div className="chat-kkt-original-row">
+                    <div className="chat-bilingual-section" style={originalLeading?{display:"flex",alignItems:"center",gap:6}:undefined}>{originalLeading}
+                        {renderContent(bilingual.original, "chat-bilingual-content")}
+                    </div>
+                    {inlineKktMeta}
+                </div>
+            ) : (
+                <div className="chat-bilingual-section" style={originalLeading?{display:"flex",alignItems:"center",gap:6}:undefined}>{originalLeading}
+                    {renderContent(bilingual.original, "chat-bilingual-content")}
+                </div>
+            )}
             {expanded && (
                 <>
                     <div className="chat-bilingual-divider" />
@@ -739,8 +769,13 @@ export const BilingualTextBlock = memo(function BilingualTextBlock({
     );
 });
 
-function TextBubble({ content, onActionSelect, defaultTranslationExpanded = false }: { content: string; onActionSelect?: (text: string) => void; defaultTranslationExpanded?: boolean }) {
-    return <BilingualTextBlock text={content} onActionSelect={onActionSelect} mode="markdown" defaultExpanded={defaultTranslationExpanded} />;
+function TextBubble({ content, onActionSelect, defaultTranslationExpanded = false, inlineKktMeta }: { content: string; onActionSelect?: (text: string) => void; defaultTranslationExpanded?: boolean; inlineKktMeta?: ReactNode }) {
+    return <BilingualTextBlock text={content} onActionSelect={onActionSelect} mode="markdown" defaultExpanded={defaultTranslationExpanded} inlineKktMeta={inlineKktMeta} />;
+}
+
+function PaymentNote({text}:{text:string}) {
+ const bilingual=splitBilingualText(text);
+ return bilingual?<span className="chat-payment-note"><span>{bilingual.original}</span><span className="chat-payment-note-translation">{bilingual.translated}</span></span>:<>{text}</>;
 }
 
 // ── Red Packet ─────────────────────────────
@@ -756,7 +791,8 @@ function RedPacketBubble({ msg, charName, userName, groupSize, onShowDetail }: {
     const totalRecipients = d?.count || 1;
     const allClaimed = d?.status === "opened" || claimedBy.length >= totalRecipients;
     const isDone = allClaimed || isDeclined;
-    const userShare = userName ? claimedAmounts[userName] : undefined;
+    const packetUserId = `user:${resolveUserIdentity(undefined, "group_chat")?.id || "default"}`;
+    const userShare = d?.packetClaims?.length ? d.packetClaims.find(v => v.recipientId === packetUserId)?.amount : userName ? claimedAmounts[userName] : undefined;
 
     const bgClass = isDeclined
         ? "bg-declined-gradient"
@@ -764,6 +800,7 @@ function RedPacketBubble({ msg, charName, userName, groupSize, onShowDetail }: {
 
     return (
         <div
+            data-payment-resolved={isDone ? "true" : "false"}
             className={`chat-red-packet-card w-[240px] rounded-xl overflow-hidden cursor-pointer ${!isDone ? "red-packet-pulse" : ""}`}
             onClick={() => onShowDetail?.(msg)}
         >
@@ -771,18 +808,18 @@ function RedPacketBubble({ msg, charName, userName, groupSize, onShowDetail }: {
                 <div className="ts-32 shrink-0">🧧</div>
                 <div className="flex-1 min-w-0">
                     <div className="text-white ts-15 font-medium">
-                        {d?.label || "恭喜发财，大吉大利"}
+                        {<PaymentNote text={d?.label || "恭喜发财，大吉大利"}/>}
                     </div>
                     {userShare != null && (
                         <div className="ts-20 font-bold mt-1 ui-text-white-85">{formatCurrencyAmount(userShare, walletCurrency(d?.currency))}</div>
                     )}
-                    {isDeclined && <div className="ts-12 mt-1 ui-text-white-70">已退回</div>}
+                    {isDeclined && <div className="ts-12 mt-1 ui-text-white-70">{PAY_UI.returned}</div>}
                 </div>
             </div>
             <div className="ui-media-footer px-4 py-1.5 ts-11" {...(isDeclined ? { "data-status": "declined" } : {})}>
                 <span>微信红包</span>
                 {totalRecipients > 1 && claimedBy.length > 0 && (
-                    <span className="ml-1 opacity-70">· {claimedBy.length}/{totalRecipients}已领取</span>
+                    <span className="ml-1 opacity-70">· {claimedBy.length}/{totalRecipients} {PAY_UI.claimed}</span>
                 )}
             </div>
         </div>
@@ -805,6 +842,7 @@ function TransferBubble({ msg, charName, userName, onShowDetail }: {
 
     return (
         <div
+            data-payment-resolved={isReceived || isDeclined ? "true" : "false"}
             className="chat-transfer-card w-[240px] rounded-xl overflow-hidden cursor-pointer"
             onClick={() => onShowDetail?.(msg)}
         >
@@ -812,7 +850,7 @@ function TransferBubble({ msg, charName, userName, onShowDetail }: {
                 <div className="ts-28 shrink-0">💰</div>
                 <div className="flex-1">
                     <div className="text-white ts-24 font-bold">{formatCurrencyAmount(d?.amount ?? 0, walletCurrency(d?.currency))}</div>
-                    <div className="ts-13 mt-0.5 ui-text-white-85">{d?.label || "转账"}</div>
+                    <div className="ts-13 mt-0.5 ui-text-white-85">{<PaymentNote text={d?.label || "转账"}/>}</div>
                 </div>
             </div>
             {d?.recipientName && (
@@ -823,8 +861,8 @@ function TransferBubble({ msg, charName, userName, onShowDetail }: {
                 {...(isDeclined ? { "data-status": "declined" } : {})}
             >
                 <span>微信转账</span>
-                {isReceived && <span>已收款</span>}
-                {isDeclined && <span>已退回</span>}
+                {isReceived && <span>{PAY_UI.transferReceived}</span>}
+                {isDeclined && <span>{PAY_UI.returned}</span>}
             </div>
         </div>
     );
@@ -845,10 +883,11 @@ function PaymentRequestBubble({ msg, charName, userName, onShowDetail }: {
     const itemsText = d?.paymentRequestItemsText || (d?.paymentRequestItems || [])
         .map(item => `${item.title}/${item.detail}/${item.priceLabel}/${item.quantityLabel}`)
         .join("; ");
-    const statusText = isPaid ? "已代付" : isDeclined ? "已拒绝" : "待代付";
+    const statusText = isPaid ? PAY_UI.paid : isDeclined ? PAY_UI.rejected : PAY_UI.waitingPayment;
 
     return (
         <div
+            data-payment-resolved={isPaid || isDeclined ? "true" : "false"}
             className="chat-payment-request-card w-[248px] rounded-xl overflow-hidden cursor-pointer"
             onClick={() => onShowDetail?.(msg)}
         >
@@ -878,6 +917,8 @@ function PaymentRequestBubble({ msg, charName, userName, onShowDetail }: {
 function AppCardBubble({ msg, characterId, characterName }: { msg: ChatMessage; characterId?: string; characterName?: string }) {
     const [snapshotOpen, setSnapshotOpen] = useState(false);
     const d = msg.mediaData;
+    if (d?.weverseReplaySnapshot) return <WeverseReplayCard message={msg} />;
+    if (sharedApp(msg)) return <SharedAppCard message={msg} />;
     const appName = d?.appName || "APP";
     const layout = normalizeAppCardLayout(d?.appCardLayout);
     const title = layout.title || d?.appCardTitle || d?.label || appName;
@@ -890,7 +931,7 @@ function AppCardBubble({ msg, characterId, characterName }: { msg: ChatMessage; 
     const style = {
         ...(layout.accentColor ? { "--chat-app-card-accent": layout.accentColor } : {}),
         ...(layout.background ? { "--chat-app-card-bg": layout.background } : {}),
-    } as React.CSSProperties;
+    } as CSSProperties;
     const openApp = () => {
         if (cardOpenDisabled) return;
         if (d?.theqooSnapshot || d?.cityDiarySnapshot || d?.twitterPostSnapshot) { setSnapshotOpen(true); return; }
@@ -924,7 +965,7 @@ function AppCardBubble({ msg, characterId, characterName }: { msg: ChatMessage; 
     if (d?.questionBoxSnapshot) {
         const { question, answer } = d.questionBoxSnapshot;
         return (
-            <article className="chat-app-card chat-question-box-card" data-disabled style={{ "--chat-app-card-accent": "#8066b0" } as React.CSSProperties}>
+            <article className="chat-app-card chat-question-box-card" data-disabled style={{ "--chat-app-card-accent": "#8066b0" } as CSSProperties}>
                 <div className="chat-app-card-head"><span className="chat-app-card-name">提问箱</span></div>
                 <div className="chat-app-card-title">匿名提问</div>
                 <div className="chat-app-card-body">{question}</div>
@@ -1138,10 +1179,10 @@ function ContactCardBubble({ msg, characterId }: { msg: ChatMessage; characterId
     const [resolveTick, setResolveTick] = useState(0);
 
     const resolved = useMemo(
-        () => (characterId && contactName ? resolveContactCard(characterId, contactName) : { character: null, isContact: false }),
+        () => (characterId && contactName ? resolveContactCard(characterId, contactName, msg.mediaData?.contactCardCharacterId) : { character: null, isContact: false }),
         // resolveTick：建档完成后强制重新解析
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [characterId, contactName, resolveTick],
+        [characterId, contactName, msg.mediaData?.contactCardCharacterId, resolveTick],
     );
     const recommenderName = useMemo(
         () => loadCharacters().find(c => c.id === characterId)?.name || "对方",
@@ -1172,13 +1213,13 @@ function ContactCardBubble({ msg, characterId }: { msg: ChatMessage; characterId
                     <div className="chat-contact-card-avatar">
                         {resolved.character?.avatar
                             ? <img src={resolved.character.avatar} alt="" />
-                            : <CharAvatarFallbackInline name={contactName} />}
+                            : <ChatFallbackAvatar />}
                     </div>
                     <div className="chat-contact-card-info">
-                        <div className="chat-contact-card-name">{contactName || "联系人"}</div>
+                        <div className="chat-contact-card-name">{resolved.character ? resolveChatCharacterDisplayName(resolved.character) : contactName || "联系人"}</div>
                         <div className="chat-contact-card-sub">
                             {resolved.character
-                                ? `微信号: ${resolved.character.wechatID || resolved.character.id.slice(0, 10)}`
+                                ? `Phone number: ${resolved.character.wechatID || ""}`
                                 : "点击查看"}
                         </div>
                     </div>
@@ -1202,18 +1243,12 @@ function ContactCardBubble({ msg, characterId }: { msg: ChatMessage; characterId
     );
 }
 
-/** 无头像时的首字占位（名片专用，避免依赖其它气泡的 fallback 组件） */
-function CharAvatarFallbackInline({ name }: { name: string }) {
-    return (
-        <div className="chat-contact-card-avatar-fallback">
-            {(name || "?").slice(0, 1)}
-        </div>
-    );
-}
-
 // ── Gift ─────────────────────────────
 
 function GiftBubble({ msg }: { msg: ChatMessage }) {
+    const receiptRef=useRef<HTMLDivElement>(null);
+    const [receiptArt,setReceiptArt]=useState(false);
+    useEffect(()=>{const sync=()=>{if(receiptRef.current)setReceiptArt(Boolean(getComputedStyle(receiptRef.current).getPropertyValue('--ii-receipt-paper').trim()));};sync();window.addEventListener('chat-session-css-updated',sync);return()=>window.removeEventListener('chat-session-css-updated',sync);},[msg.id]);
     const d = msg.mediaData;
     const isFood = d?.label === "外卖卡";
     const isShoppingDelivery = Boolean(d?.shoppingGiftId || d?.shoppingOrderId || d?.takeoutOrderId);
@@ -1236,6 +1271,7 @@ function GiftBubble({ msg }: { msg: ChatMessage }) {
 
     return (
         <div
+            ref={receiptRef} data-receipt-static="true" data-receipt-art={receiptArt?"true":"false"}
             className={`chat-gift-card ${isFood ? "chat-gift-card--food" : "chat-gift-card--gift"} w-[248px] rounded-none`}
         >
             <div
@@ -1546,6 +1582,7 @@ function ImageBubble({
             });
     }, [characterId, msg, onUpdate, promptDraft, useReferenceDraft]);
 
+    if(d?.label && d.imageSource!=='album') return <UnifiedChatImage msg={msg} onUpdate={onUpdate} characterId={characterId}/>;
     // 预览层与提示词对话框：图片正常/失败占位两种形态共用（操作按钮统一收在点开后的预览层里）
     const previewAndDialog = (
         <>
@@ -1696,7 +1733,7 @@ function DiceBubble({ msg }: { msg: ChatMessage }) {
                 <div
                     className="dice-bubble3d-cube"
                     {...(rollingRef.current ? { "data-rolling": "" } : {})}
-                    style={{ "--dice-rx": `${rx}deg`, "--dice-ry": `${ry}deg` } as React.CSSProperties}
+                    style={{ "--dice-rx": `${rx}deg`, "--dice-ry": `${ry}deg` } as CSSProperties}
                 >
                     {[1, 2, 3, 4, 5, 6].map(f => (
                         <span key={f} className="dice-bubble3d-face" data-face={f}>
@@ -1810,10 +1847,11 @@ function StickerBubble({ msg, characterId }: { msg: ChatMessage; characterId?: s
 
 // ── Quote ─────────────────────────────
 
-function QuoteBubble({ msg, quotedSenderName, displayContent, defaultTranslationExpanded = false }: { msg: ChatMessage; quotedSenderName?: string; displayContent?: string; defaultTranslationExpanded?: boolean }) {
+function QuoteBubble({ msg, quotedSenderName, displayContent, defaultTranslationExpanded = false, inlineKktMeta }: { msg: ChatMessage; quotedSenderName?: string; displayContent?: string; defaultTranslationExpanded?: boolean; inlineKktMeta?: ReactNode }) {
     const d = msg.mediaData;
     // Old saved quotes may still include "original | translation".
-    const originalPreview = d?.quotePreview
+    const quotedMessage=d?.quoteMessageId?loadChatMessages(msg.sessionId).find(m=>m.id===d.quoteMessageId):undefined;
+    const originalPreview = quotedMessage?.mediaType === "image" ? "[图片]" : d?.quotePreview
         ? (splitBilingualText(d.quotePreview)?.original || d.quotePreview.split(/\s+\|\s+/)[0])
         : "";
     return (
@@ -1823,7 +1861,7 @@ function QuoteBubble({ msg, quotedSenderName, displayContent, defaultTranslation
                     {quotedSenderName && <><strong>{quotedSenderName}:</strong>{" "}</>}{originalPreview}
                 </div>
             )}
-            {msg.content && <TextBubble content={displayContent ?? msg.content} defaultTranslationExpanded={defaultTranslationExpanded} />}
+            {msg.content && <TextBubble content={displayContent ?? msg.content} defaultTranslationExpanded={defaultTranslationExpanded} inlineKktMeta={inlineKktMeta} />}
         </div>
     );
 }
@@ -1856,8 +1894,9 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
     const claimedAmounts = d?.claimedAmounts || {};
     const totalRecipients = d?.count || 1;
     const allClaimed = d?.status === "opened" || claimedBy.length >= totalRecipients;
-    const alreadyClaimed = claimedBy.includes(userName);
-    const userShare = claimedAmounts[userName];
+    const userIdentityId = resolveUserIdentity(groupSize == null ? characterId : undefined, groupSize == null ? "chat" : "group_chat")?.id;
+    const alreadyClaimed = d?.packetClaims?.some(v => v.recipientId === `user:${userIdentityId || "default"}`) || (!d?.packetClaims?.length && claimedBy.includes(userName));
+    const userShare = d?.packetClaims?.length ? d.packetClaims.find(v => v.recipientId === `user:${userIdentityId || "default"}`)?.amount : claimedAmounts[userName];
     const isDeclined = d?.status === "declined";
     const isReceived = d?.status === "received";
     const isPaid = d?.status === "paid";
@@ -1868,31 +1907,23 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
     const paymentDone = isPaid || isDeclined || d?.status === "canceled";
 
     // Can user act?
-    const canClaimRedPacket = isRedPacket && !isFromUser && !allClaimed && !isDeclined && !alreadyClaimed;
+    const canClaimRedPacket = isRedPacket && (groupSize != null || !isFromUser) && !allClaimed && !isDeclined && !alreadyClaimed;
     const canActTransfer = isTransfer && !isFromUser && !transferDone && isRecipient;
     const canActPaymentRequest = isPaymentRequest && !isFromUser && !paymentDone;
 
-    // 拼手气：随机分配（二倍均值法）
-    const calcShare = (): number => {
-        const total = d?.amount || 0;
-        const claimedTotal = Object.values(claimedAmounts).reduce((s, v) => s + v, 0);
-        const remaining = total - claimedTotal;
-        const leftCount = totalRecipients - claimedBy.length;
-        if (leftCount <= 1) return Math.round(remaining * 100) / 100;
-        const max = (remaining / leftCount) * 2;
-        const share = Math.max(0.01, Math.random() * max);
-        return Math.round(Math.min(share, remaining - 0.01 * (leftCount - 1)) * 100) / 100;
-    };
-
     const handleRedPacketAccept = () => {
-        const share = totalRecipients > 1 ? calcShare() : (d?.amount || 0);
-        const newClaimedBy = [...claimedBy, userName];
-        const newClaimedAmounts = { ...claimedAmounts, [userName]: share };
-        const newAllClaimed = newClaimedBy.length >= totalRecipients;
-        const newStatus = newAllClaimed ? "opened" as const : "pending" as const;
-        const updatedData = { ...d, status: newStatus, claimedBy: newClaimedBy, claimedAmounts: newClaimedAmounts };
+        if (groupSize != null) {
+            const result = claimGroupPacket(msg, { id: `user:${userIdentityId || "default"}`, name: userName, userIdentityId });
+            if (!result.message) { setPaymentError(result.error || "领取失败"); return; }
+            onAccept(result.message, `${userName}领取了${senderDisplay}的红包，金额:${formatCurrencyAmount(result.amount!, walletCurrency(d?.currency))}`, "accept_red_packet");
+            return;
+        }
+        const latest = loadChatMessages(msg.sessionId).find(m => m.id === msg.id);
+        if (!latest || latest.mediaData?.status !== "pending") return;
+        const share = latest.mediaData.amount || 0;
+        const updatedData = { ...latest.mediaData, status: "opened" as const, claimedBy: [userName], claimedAmounts: { [userName]: share } };
         updateMessageMediaData(msg.id, updatedData);
-        onAccept({ ...msg, mediaData: updatedData }, `${userName}领取了${senderDisplay}的红包，金额:${formatCurrencyAmount(share, walletCurrency(d?.currency))}`, "accept_red_packet");
+        onAccept({ ...latest, mediaData: updatedData }, `${userName}领取了${senderDisplay}的红包，金额:${formatCurrencyAmount(share, walletCurrency(d?.currency))}`, "accept_red_packet");
     };
 
     const handleRedPacketDecline = () => {
@@ -2023,12 +2054,12 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
                     {/* Claimed list for red packet */}
                     {isRedPacket && claimedBy.length > 0 && (
                         <div className="media-modal-list">
-                            {claimedBy.map((name) => (
-                                <div key={name} className="media-modal-list-row">
-                                    <span>{name}</span>
-                                    <span className="media-modal-list-amt">¥{(claimedAmounts[name] ?? 0).toFixed(2)}</span>
-                                </div>
-                            ))}
+                            {(d?.packetClaims?.length === claimedBy.length ? d.packetClaims.map(v => ({ key: v.recipientId, name: v.name, amount: v.amount })) : claimedBy.map((name, i) => ({ key: `${i}:${name}`, name, amount: claimedAmounts[name] || 0 }))).map(({ key, name, amount }) => (
+                        <div key={key} className="media-modal-list-row">
+                            <span>{name}</span>
+                            <span className="media-modal-list-amt">{formatCurrencyAmount(amount, walletCurrency(d?.currency))}</span>
+                        </div>
+                    ))}
                         </div>
                     )}
 
@@ -2263,6 +2294,7 @@ function MediaFileBubble({
         );
     }
 
+    if(fileType==='image' && msg.mediaData?.imageSource==='generated' && msg.mediaData.label) return <UnifiedChatImage msg={msg} onUpdate={onUpdate} characterId={characterId}/>;
     if (fileType === "image" && !url) {
         const fallbackTitle = msg.mediaData?.label?.trim() || title || "图片";
         return (
@@ -2489,6 +2521,23 @@ function XiaohongshuShareBubble({ msg }: { msg: ChatMessage }) {
 // 复用同一个 Promise——之前"挂载即合成 + 取消竞态"会把同一条语音反复送去
 // 计费还留下点不动的死气泡（用户实报），点击触发 + 全局去重从根上断掉。
 const _voiceSynthInFlight = new Map<string, Promise<string>>();
+const VOICE_SYNTHESIS_CHANGED = "chat-voice-synthesis-changed";
+function notifyVoiceSynthesis(id: string) { window.dispatchEvent(new CustomEvent(VOICE_SYNTHESIS_CHANGED, {detail: id})); }
+function measureVoiceDuration(src: string): Promise<number | undefined> {
+    return new Promise(resolve => {
+        const audio = new Audio();
+        const finish = (duration?: number) => {
+            clearTimeout(timer); audio.onloadedmetadata = null; audio.onerror = null;
+            try { audio.removeAttribute("src"); audio.load(); } catch {}
+            resolve(duration);
+        };
+        const timer = setTimeout(() => finish(), 3500);
+        audio.preload = "metadata";
+        audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined);
+        audio.onerror = () => finish();
+        audio.src = src;
+    });
+}
 
 function synthesizeVoiceForMessage(msgId: string, characterId: string, speechText: string, isUser = false): Promise<string> {
     const existing = _voiceSynthInFlight.get(msgId);
@@ -2507,28 +2556,43 @@ function synthesizeVoiceForMessage(msgId: string, characterId: string, speechTex
         });
         // 直接落库（不依赖会话缓存）——合成一次的音频永久保存，绝不重复计费
         const { persistMessageVoiceAudio } = await import("@/lib/chat-storage");
-        await persistMessageVoiceAudio(msgId, dataUrl, speechText);
+        await persistMessageVoiceAudio(msgId, dataUrl, speechText, await measureVoiceDuration(dataUrl));
         return dataUrl;
     })();
-    _voiceSynthInFlight.set(msgId, task);
-    task.catch(() => {}).then(() => { _voiceSynthInFlight.delete(msgId); });
+    _voiceSynthInFlight.set(msgId, task); notifyVoiceSynthesis(msgId);
+    task.catch(() => {}).then(() => { if (_voiceSynthInFlight.get(msgId) === task) { _voiceSynthInFlight.delete(msgId); notifyVoiceSynthesis(msgId); } });
     return task;
+}
+
+/** Manual regeneration shares the same in-flight guard as playback. */
+export async function regenerateChatVoice(message: ChatMessage, characterId: string): Promise<void> {
+    if (message.role !== "assistant" || message.mediaType !== "audio") throw new Error("仅支持 AI 语音");
+    const text = message.mediaData?.label || message.content;
+    if (!text?.trim()) throw new Error("语音文字为空");
+    const speechText = splitBilingualText(text)?.original || text;
+    if (_voiceSynthInFlight.has(message.id)) throw new Error("正在合成，请稍后再试");
+    await synthesizeVoiceForMessage(message.id, characterId, speechText);
 }
 
 function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpanded = false }: { msg: ChatMessage; characterId?: string; onUpdate?: (m: ChatMessage) => void; defaultTranslationExpanded?: boolean }) {
     const [playing, setPlaying] = useState(false);
-    const [synthesizing, setSynthesizing] = useState(false);
+    const [synthesizing, setSynthesizing] = useState(() => _voiceSynthInFlight.has(msg.id));
+    useEffect(() => { const sync = () => setSynthesizing(_voiceSynthInFlight.has(msg.id)); sync(); window.addEventListener(VOICE_SYNTHESIS_CHANGED, sync); return () => window.removeEventListener(VOICE_SYNTHESIS_CHANGED, sync); }, [msg.id]);
     const [synthFailed, setSynthFailed] = useState(false);
     const [playError, setPlayError] = useState<string | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const mountedRef = useRef(true);
     useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-    const text = msg.mediaData?.label || "语音消息";
+    const storedVoice = loadChatMessages(msg.sessionId).find(m => m.id === msg.id && m.mediaType === "audio");
+    const text = storedVoice?.mediaData?.label || msg.mediaData?.label || "语音消息";
     const bilingual = splitBilingualText(text);
     const speechText = bilingual?.original || text;
     const synthesizedFromText = msg.mediaData?.synthesizedFromText;
     const needsResynthesis = (msg.role !== "user" || typeof synthesizedFromText === "string") && synthesizedFromText !== speechText;
-    const duration = msg.mediaData?.voiceDuration || Math.max(2, Math.ceil(speechText.length / 4));
+    const [measuredDuration, setMeasuredDuration] = useState<number | null>(null);
+    const savedDuration = msg.mediaData?.voiceDuration;
+    const duration = measuredDuration || (typeof savedDuration === 'number' && Number.isFinite(savedDuration) && savedDuration > 0 ? savedDuration : Math.max(2, Math.ceil(speechText.length / 4)));
+    useEffect(() => { setMeasuredDuration(null); setSynthFailed(false); setPlayError(null); }, [msg.id, msg.mediaUrl]);
 
     const playSrc = (src: string) => {
         // 必须用 <audio> 元素:iOS 静音拨键会掐掉 Web Audio 的输出(表现为全线
@@ -2549,6 +2613,16 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
             finalize();
             if (mountedRef.current) setPlayError(speechPlaybackError(error).message);
         };
+        audio.onloadedmetadata = () => {
+            const seconds = audio.duration;
+            if (!mountedRef.current || !Number.isFinite(seconds) || seconds <= 0) return;
+            const latest = loadChatMessages(msg.sessionId).find(m => m.id === msg.id);
+            if (!latest || latest.mediaUrl !== src) return;
+            setMeasuredDuration(seconds);
+            const mediaData = { ...latest.mediaData, voiceDuration: seconds };
+            updateMessageMediaData(msg.id, mediaData);
+            onUpdate?.({ ...latest, mediaData });
+        };
         audio.onended = finalize;
         audio.onerror = () => fail();
         audio.play().catch(fail);
@@ -2557,7 +2631,7 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     // 点击才合成（不再挂载即合成）：已有音频直接播；没有就现场合成一次，
     // 合成结果已在任务内落库，之后任何时候点都是直接播放，不再消耗额度。
     const handlePlay = () => {
-        if (synthesizing) return;
+        if (synthesizing || _voiceSynthInFlight.has(msg.id)) return;
         if (playing && audioRef.current) {
             const active = audioRef.current;
             audioRef.current = null;
@@ -2582,10 +2656,12 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
         setSynthFailed(false);
         synthesizeVoiceForMessage(msg.id, characterId || "", speechText, msg.role === "user")
             .then((dataUrl) => {
-                if (onUpdate) onUpdate({ ...msg, mediaUrl: dataUrl, mediaData: { ...msg.mediaData, synthesizedFromText: speechText } });
+                const latest = loadChatMessages(msg.sessionId).find(m => m.id === msg.id);
+                if (latest) onUpdate?.(latest);
                 if (!mountedRef.current) return;
                 setSynthesizing(false);
-                playSrc(dataUrl);
+                const latestText = latest?.mediaData?.label || latest?.content || "";
+                if (latest && (splitBilingualText(latestText)?.original || latestText) === speechText) playSrc(dataUrl);
             })
             .catch(() => {
                 if (!mountedRef.current) return;
@@ -2605,8 +2681,9 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
     });
 
     return (
-        <div className="voice-msg-bubble" onClick={handlePlay} title={playError || undefined}
-            style={{ minWidth: `${Math.min(60 + duration * 8, 220)}px` }}
+        <div className="voice-msg-bubble" onClick={handlePlay}
+            data-voice-seconds={duration}
+            style={{ width: `${voiceBubbleWidth(duration)}px`, minWidth: 0, maxWidth: "100%", "--chat-voice-seconds": duration } as CSSProperties}
         >
             <div className="voice-msg-icon-shell">
                 <div className="voice-msg-icon">
@@ -2634,3 +2711,5 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
 }
 
 function CitySharePhoto({reference}:{reference:string}){const [url,setUrl]=useState(reference.startsWith('asset://')?'':reference);useEffect(()=>{let live=true;if(reference.startsWith('asset://'))void import('@/lib/chat-asset-storage').then(m=>m.getChatImageFromIndexedDB(reference.slice(8))).then(v=>{if(live)setUrl(v||'');});return()=>{live=false;};},[reference]);return url?<img src={url} alt="分享日记的配图"/>:null;}
+
+function UnifiedChatImage({msg,onUpdate,characterId}:{msg:ChatMessage;onUpdate?: (m:ChatMessage)=>void;characterId?:string}){return <TextImage className="chat-photo-card" appId="chat" contentId={msg.id} prompt={msg.mediaData?.label||''} characterId={msg.role==='assistant' ? (msg.senderCharacterId || characterId) : characterId} natural initialRef={msg.mediaUrl} onApply={(ref,prompt)=>{const updated=updateChatMessage(msg.id,{mediaType:'image',mediaUrl:ref,mediaData:{...msg.mediaData,label:prompt,imageSource:ref?'generated':undefined,photoLibraryId:undefined,imageGenerationStatus:ref?'generated':'text'}});if(updated){onUpdate?.(updated);window.dispatchEvent(new CustomEvent('chat-messages-updated',{detail:{sessionId:updated.sessionId,message:updated}}));}}}/>;}

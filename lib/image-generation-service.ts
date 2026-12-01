@@ -1,11 +1,12 @@
 import type { ImageGenerationSettings, NovelAiPreset } from "./settings-types";
-import { loadBindingConfig, loadImageGenerationSettings, resolveBinding, DEFAULT_NOVELAI_PRESET } from "./settings-storage";
+import { loadBindingConfig, loadImageGenerationSettings, resolveBinding, resolveUserIdentity, DEFAULT_NOVELAI_PRESET } from "./settings-storage";
 import { applyImageGenerationBinding } from "./image-generation-binding";
 import JSZip from "jszip";
 import { getChatImageFromIndexedDB } from "./chat-asset-storage";
+import { loadCharacters } from "./character-storage";
 import { storeMediaBlob } from "./media-cache-storage";
-import { generatedPhotoOwner, loadPhotoLibrary } from "./photo-library-storage";
 import { throwIfAborted } from "./abort-utils";
+import { fetchExternalApi, isAndroidNativeApi } from "./android-native-api";
 import {
   NOVELAI_COMMON_MODELS,
   getNovelAiResolution,
@@ -242,7 +243,7 @@ function extractModels(data: unknown): string[] {
 
 async function fetchImageUrlAsBase64(url: string, signal?: AbortSignal): Promise<{ b64: string; mimeType: string }> {
   throwIfAborted(signal);
-  const res = await fetch(url, { signal });
+  const res = await fetchExternalApi(url, { signal });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(`图片 URL 下载失败 ${res.status}: ${text.slice(0, 160)}`);
@@ -297,9 +298,9 @@ export function filterLikelyImageModels(models: string[]): string[] {
 }
 
 export async function fetchImageGenerationModels(settings: Pick<ImageGenerationSettings, "apiKey" | "baseUrl" | "requestMode">): Promise<string[]> {
-  if (settings.requestMode === "direct") {
+  if (isAndroidNativeApi() || settings.requestMode === "direct") {
     try {
-      const res = await fetch(buildModelsUrl(settings.baseUrl), {
+      const res = await fetchExternalApi(buildModelsUrl(settings.baseUrl), {
         method: "GET",
         headers: { Authorization: `Bearer ${settings.apiKey}` },
       });
@@ -340,28 +341,32 @@ export const IMAGE_GEN_PROXY_URL = (process.env.NEXT_PUBLIC_IMAGE_GEN_PROXY_URL 
 async function generateImageDirect(params: {
   settings: ImageGenerationSettings;
   prompt: string;
-  referenceImageDataUrl: string | null;
+  referenceImageDataUrls: string[];
   signal?: AbortSignal;
   /** 走通用代理:请求发往代理地址,真实上游放进 x-upstream-base-url 头 */
   proxyBaseUrl?: string;
 }): Promise<ImageGenerationApiResponse> {
-  const { settings, prompt, referenceImageDataUrl, signal, proxyBaseUrl } = params;
+  const { settings, prompt, referenceImageDataUrls, signal, proxyBaseUrl } = params;
   throwIfAborted(signal);
-  const hasReference = Boolean(referenceImageDataUrl);
+  const hasReference = referenceImageDataUrls.length > 0;
   const url = buildImageUrl(proxyBaseUrl || settings.baseUrl, hasReference ? "edits" : "generations");
   const headers: Record<string, string> = { Authorization: `Bearer ${settings.apiKey}` };
   if (proxyBaseUrl) headers["x-upstream-base-url"] = normalizeBaseUrl(settings.baseUrl);
   let body: BodyInit;
 
   if (hasReference) {
-    const converted = dataUrlToBlob(referenceImageDataUrl || "");
-    if (!converted) throw new Error("参考图格式无效");
+    const converted = referenceImageDataUrls.map(value => dataUrlToBlob(value));
+    if (converted.some(value => !value)) throw new Error("参考图格式无效");
     const form = new FormData();
     form.set("model", settings.model);
     form.set("prompt", prompt);
     if (settings.size && settings.size !== "auto") form.set("size", settings.size);
     if (settings.quality && settings.quality !== "auto") form.set("quality", settings.quality);
-    form.append("image", converted.blob, `reference.${imageExtension(converted.mimeType)}`);
+    converted.forEach((item,index) => {
+      if (!item) return;
+      form.append(converted.length > 1 ? "image[]" : "image", item.blob,
+        `reference-${index + 1}.${imageExtension(item.mimeType)}`);
+    });
     body = form;
   } else {
     headers["Content-Type"] = "application/json";
@@ -380,7 +385,7 @@ async function generateImageDirect(params: {
   if (signal) signal.addEventListener("abort", onOuterAbort, { once: true });
   const totalTimer = setTimeout(() => controller.abort(), 360_000);
   try {
-    return await parseImageGenerationResponse(await fetch(url, { method: "POST", headers, body, signal: controller.signal }), signal);
+    return await parseImageGenerationResponse(await fetchExternalApi(url, { method: "POST", headers, body, signal: controller.signal }), signal);
   } catch (error) {
     if (controller.signal.aborted && !signal?.aborted) {
       throw new Error(proxyBaseUrl ? "生图代理超时（360 秒未返回）" : "生图请求超时（360 秒未返回）");
@@ -408,9 +413,10 @@ const directCorsFailedBaseUrls = new Set<string>();
 async function generateImageViaServerOrProxy(params: {
   settings: ImageGenerationSettings;
   prompt: string;
-  referenceImageDataUrl: string | null;
+  referenceImageDataUrls: string[];
   signal?: AbortSignal;
 }): Promise<ImageGenerationApiResponse> {
+  if (isAndroidNativeApi()) return generateImageDirect(params);
   if (IMAGE_GEN_PROXY_URL) {
     try {
       return await generateImageDirect({ ...params, proxyBaseUrl: IMAGE_GEN_PROXY_URL });
@@ -441,10 +447,10 @@ async function generateImageViaServerOrProxy(params: {
 async function generateImageViaServer(params: {
   settings: ImageGenerationSettings;
   prompt: string;
-  referenceImageDataUrl: string | null;
+  referenceImageDataUrls: string[];
   signal?: AbortSignal;
 }): Promise<ImageGenerationApiResponse> {
-  const { settings, prompt, referenceImageDataUrl, signal } = params;
+  const { settings, prompt, referenceImageDataUrls, signal } = params;
   throwIfAborted(signal);
   // 防"无限卡住":函数被平台中途击杀时流可能既不关闭也不报错。
   // 总超时 180s + 断流检测(心跳每 3s 一个字节,超过 25s 没有任何字节视为断流)。
@@ -466,7 +472,7 @@ async function generateImageViaServer(params: {
         prompt,
         size: settings.size,
         quality: settings.quality,
-        referenceImageDataUrl: referenceImageDataUrl || undefined,
+        referenceImageDataUrls: referenceImageDataUrls.length ? referenceImageDataUrls : undefined,
       }),
     });
     throwIfAborted(signal);
@@ -575,7 +581,7 @@ async function generateNovelAiDirect(params: {
   const totalTimer = setTimeout(() => controller.abort(), 180_000);
 
   try {
-    const res = await fetch(url, { method: "POST", headers, body, signal: controller.signal });
+    const res = await fetchExternalApi(url, { method: "POST", headers, body, signal: controller.signal });
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
       throw new Error(`NovelAI 接口报错 ${res.status}: ${errText.slice(0, 200)}`);
@@ -620,6 +626,7 @@ async function generateNovelAiViaServer(params: {
   prompt: string;
   signal?: AbortSignal;
 }): Promise<ImageGenerationApiResponse> {
+  if (isAndroidNativeApi()) return generateNovelAiDirect(params);
   const { apiKey, preset, prompt, signal } = params;
   throwIfAborted(signal);
 
@@ -714,7 +721,7 @@ export async function fetchNovelAiModels(apiKey: string): Promise<string[]> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetch("https://image.novelai.net/user/data", {
+    const res = await fetchExternalApi("https://image.novelai.net/user/data", {
       method: "GET",
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
@@ -741,21 +748,22 @@ export async function fetchNovelAiModels(apiKey: string): Promise<string[]> {
   }
 }
 
-function selectedGeneratedReference(characterId: string) {
-  const library = loadPhotoLibrary();
-  const id = library.currentTraitsByCharacter[characterId]?.generatedReferencePhotoId;
-  return id ? library.photos.find(photo => photo.id === id && generatedPhotoOwner(photo) === characterId) : undefined;
-}
-
 export async function generateImageFromConfiguredApi(params: {
+  userInitiated?: boolean;
   description: string;
   characterId?: string;
   /** 内容所属 APP；用于按“角色 > APP > 全局”解析生图方案。 */
   appId?: string;
   useReferenceImage?: boolean;
+  includeUserReference?: boolean;
+  /** Explicitly suppress all role-specific image and text identity references (strangers/scenery). */
+  omitCharacterReference?: boolean;
   settings?: ImageGenerationSettings;
   signal?: AbortSignal;
 }): Promise<ImageGenerationResult | null> {
+  // Dwelling is a room-image-first app; its existing room-entry flow intentionally generates automatically.
+  if(params.userInitiated !== true && params.appId !== "dwelling") return null;
+
   const storedSettings = params.settings ?? loadImageGenerationSettings();
   // 显式传入 settings 的配置测试/工具调用保持原样；正常业务调用才读取绑定。
   const settings = params.settings
@@ -765,6 +773,9 @@ export async function generateImageFromConfiguredApi(params: {
         resolveBinding(loadBindingConfig(), params.characterId, params.appId).imageConfigId,
       );
   if (!settings.enabled) return null;
+  // Freeze this identity at generation start, even if bindings change while reading assets.
+  const generationUserIdentity = params.includeUserReference ? resolveUserIdentity(params.characterId, params.appId) : null;
+
 
   const description = params.description.trim();
   if (!description) return null;
@@ -781,10 +792,13 @@ export async function generateImageFromConfiguredApi(params: {
 
     const positiveParts: string[] = [];
     if (activePreset.positivePrompt?.trim()) positiveParts.push(activePreset.positivePrompt.trim());
-    const characterFeaturePrompt = params.characterId
+    const characterFeaturePrompt = params.characterId && !params.omitCharacterReference
       ? settings.characterReferences?.[params.characterId]?.featurePrompt?.trim()
       : "";
-    if (characterFeaturePrompt) positiveParts.push(characterFeaturePrompt);
+    const activeUser = generationUserIdentity;
+    const userFeaturePrompt = activeUser ? settings.userReferences?.[activeUser.id]?.featurePrompt?.trim() : "";
+    if (characterFeaturePrompt) positiveParts.push(`角色外貌：${characterFeaturePrompt}`);
+    if (userFeaturePrompt) positiveParts.push(`当前用户${activeUser?.name ? `「${activeUser.name}」` : ""}外貌：${userFeaturePrompt}`);
     if (description) positiveParts.push(description);
     const fullPrompt = positiveParts.join(", ");
 
@@ -816,33 +830,63 @@ export async function generateImageFromConfiguredApi(params: {
   const openaiSettings = openaiPreset ? { ...settings, ...openaiPreset } : settings;
   if (!openaiSettings.apiKey.trim() || !openaiSettings.baseUrl.trim() || !openaiSettings.model.trim()) return null;
 
-  const reference = params.characterId ? settings.characterReferences?.[params.characterId] : undefined;
-  const selectedPhoto = !params.settings && params.useReferenceImage && params.characterId
-    ? selectedGeneratedReference(params.characterId) : undefined;
-  // 「非自拍不使用参考图」开关已从生图设置页删除：参考图启用后始终参与生成
-  const shouldUseReference = Boolean(
-    params.useReferenceImage
-    && reference?.assetId
-    && reference.enabled !== false,
-  );
-  const selectedImageDataUrl = selectedPhoto ? await getChatImageFromIndexedDB(selectedPhoto.assetId).catch(() => null) : null;
-  const rawReferenceImageDataUrl = selectedImageDataUrl || (shouldUseReference && reference?.assetId
-    ? await getChatImageFromIndexedDB(reference.assetId)
-    : null);
-  throwIfAborted(params.signal);
-  const referenceImageDataUrl = rawReferenceImageDataUrl
-    ? await normalizeReferenceImageForEdit(rawReferenceImageDataUrl, selectedImageDataUrl ? undefined : reference?.faceCrop)
+  const reference = params.characterId && !params.omitCharacterReference
+    ? settings.characterReferences?.[params.characterId] : undefined;
+  const shouldUseReference = Boolean(params.useReferenceImage && reference?.assetId && reference.enabled !== false);
+  // The image settings are the sole source of fixed-face references. Photos' current traits remain separate.
+  const rawReferenceImageDataUrl = shouldUseReference && reference?.assetId
+    ? await getChatImageFromIndexedDB(reference.assetId).catch(() => null)
     : null;
   throwIfAborted(params.signal);
+  // Keep each reference's identity attached to its exact multipart position.
+  // Character portrait must precede the currently bound user's portrait.
+  const referenceImageDataUrls: string[] = [];
+  const referenceRoles: Array<"character" | "user"> = [];
+  if (rawReferenceImageDataUrl) {
+    // Invalid reference media must not suppress a usable text appearance reference.
+    const normalized = await normalizeReferenceImageForEdit(rawReferenceImageDataUrl, reference?.faceCrop).catch(() => null);
+    if (normalized) {
+      referenceImageDataUrls.push(normalized);
+      referenceRoles.push("character");
+    }
+  }
+  const currentUser = generationUserIdentity;
+  const userReference = currentUser ? settings.userReferences?.[currentUser.id] : undefined;
+  if (params.includeUserReference && userReference?.assetId && userReference.enabled !== false) {
+    const userImage = await getChatImageFromIndexedDB(userReference.assetId).catch(() => null);
+    if (userImage) {
+      const normalized = await normalizeReferenceImageForEdit(userImage, userReference.faceCrop).catch(() => null);
+      if (normalized) {
+        referenceImageDataUrls.push(normalized);
+        referenceRoles.push("user");
+      }
+    }
+  }
+  throwIfAborted(params.signal);
   const characterPrompt = reference?.featurePrompt?.trim() || "";
-  const prompt = mergePrompt(
-    characterPrompt ? `${description}\n\n【角色固定外观】${characterPrompt}` : description,
-    openaiSettings.extraPrompt,
+  const userPrompt = params.includeUserReference ? userReference?.featurePrompt?.trim() || "" : "";
+  const characterName = params.characterId
+    ? loadCharacters().find(person => person.id === params.characterId)?.name || "当前聊天角色"
+    : "当前聊天角色";
+  const userName = currentUser?.name || "当前绑定用户";
+  const imageIdentityInstructions = referenceRoles.map((role, index) =>
+    role === "character"
+      ? `第${index + 1}张参考图 = 角色「${characterName}」本人的脸部与外貌。只能用于角色，绝不能作为用户的脸。`
+      : `第${index + 1}张参考图 = 用户身份「${userName}」本人的脸部与外貌。只能用于用户，绝不能作为角色的脸。`
   );
+  const prompt = mergePrompt([
+    description,
+    characterPrompt ? `【角色固定外观】${characterPrompt}` : "",
+    userPrompt ? `【当前用户${currentUser?.name ? `「${currentUser.name}」` : ""}固定外观】${userPrompt}` : "",
+    ...imageIdentityInstructions,
+    params.includeUserReference && params.characterId && !params.omitCharacterReference && (characterPrompt || rawReferenceImageDataUrl)
+      ? `【双人身份规则】角色「${characterName}」和用户「${userName}」是两位不同的人。需要合照时必须同时出现、各自保留自己的面部特征；不要交换脸、混合五官、把两人合并成一个人，也不要让两人都长成同一张参考图的样子。`
+      : "",
+  ].filter(Boolean).join("\n\n"), openaiSettings.extraPrompt);
 
   const data = openaiSettings.requestMode === "direct"
-    ? await generateImageDirect({ settings: openaiSettings, prompt, referenceImageDataUrl, signal: params.signal })
-    : await generateImageViaServerOrProxy({ settings: openaiSettings, prompt, referenceImageDataUrl, signal: params.signal });
+    ? await generateImageDirect({ settings: openaiSettings, prompt, referenceImageDataUrls, signal: params.signal })
+    : await generateImageViaServerOrProxy({ settings: openaiSettings, prompt, referenceImageDataUrls, signal: params.signal });
 
   throwIfAborted(params.signal);
   const mimeType = data.mimeType || "image/png";
@@ -856,7 +900,7 @@ export async function generateImageFromConfiguredApi(params: {
     blob,
     mimeType,
     prompt,
-    usedReferenceImage: Boolean(referenceImageDataUrl),
+    usedReferenceImage: referenceImageDataUrls.length > 0,
     revisedPrompt: data.revisedPrompt,
   };
 }
@@ -873,5 +917,5 @@ export function hasCharacterReferenceImage(characterId?: string): boolean {
   if (!characterId) return false;
   const settings = loadImageGenerationSettings();
   const ref = settings.characterReferences?.[characterId];
-  return Boolean(ref?.assetId || (settings.provider !== "novelai" && selectedGeneratedReference(characterId)));
+  return Boolean((ref?.assetId && ref.enabled !== false) || ref?.featurePrompt?.trim());
 }

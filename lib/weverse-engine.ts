@@ -1,10 +1,13 @@
+import {contentQuantity,quantityPrompt} from "./content-quantity";
+import { liveInteractionHints } from "./live-interaction-hints";
+import {contentPrompt} from './content-prompt-settings';
 import { LIVE_CHINESE_PROXY_RULE } from "./live-chinese-proxy";
 // Public audiences must receive only published dialogue/visible scenes; never host-private calendar or memories.
 import { loadSchedulePrompts } from "./schedule-prompt-settings";
 import { publicCalendarContext } from "./calendar-public-context";
 import { schedulePublicContentSuffix } from "./schedule-public-content";
 import { weverseLiveAvailability } from "./weverse-live-availability";
-import { worldlineContextForApp } from "./worldline-storage";
+import { publicLiveContext, worldlineContextForApp } from "./worldline-storage";
 import { isPublicCalendarItem } from "./calendar-master";
 import { photoStoryReplyContext } from "./photo-story-data";
 import { translateContentTexts } from "./content-translation";
@@ -36,6 +39,9 @@ import { loadWeverseState, type WeverseComment, type WeverseCommunity, type Weve
 export type WeverseMediaIntent = "selfie" | "portrait" | "group" | "food" | "scenery" | "object" | "pet" | "official" | "other";
 
 export type GeneratedWeverseArtistPost = {
+  fanBatch?: { posts: GeneratedWeverseFanPost[]; comments: GeneratedWeverseFanComment[] };
+  followups?: Array<{postId:string;comments:GeneratedWeverseFanComment[]}>;
+  artistReply?: {commentIndex:number;original:string;translated:string};
   postType: "text" | "voice";
   original: string;
   translated: string;
@@ -129,7 +135,7 @@ async function resolveCharacterGeneration(characterId: string, community: Wevers
   const apiConfig = loadApiConfigs().find((item) => item.id === slot.apiConfigId) ?? loadApiConfigs()[0];
   if (!apiConfig) throw new ChatEngineError(`未给 ${character.name} 配置可用 API。`);
 
-  const presets = loadPresets();
+  const presets = loadPresets(character.id);
   let preset = slot.presetId ? presets.find((item) => item.id === slot.presetId) ?? null : null;
   if (!preset) preset = presets.find((item) => item.builtIn) ?? null;
 
@@ -160,7 +166,7 @@ async function resolveCharacterGeneration(characterId: string, community: Wevers
     regexes,
     userIdentity,
     appId: "weverse",
-    appTags: ["weverse", "public-community"],
+    appTags: ["weverse", "public-community", ...(historical ? ["historical"] : [])],
     longTermMemories: formatLongTermMemories(memories),
     coreMemories: formatCoreMemories(coreMemories),
     scheduleSummary,
@@ -186,7 +192,11 @@ async function resolveCharacterGeneration(characterId: string, community: Wevers
   return { character, apiConfig, preset, regexes, messages, userName };
 }
 
-export async function generateWeverseArtistPost(characterId: string, community: WeverseCommunity, options?: { now?: Date; historical?: boolean }): Promise<GeneratedWeverseArtistPost> {
+type WeverseArtistOptions = { now?: Date; historical?: boolean; communityActivity?: WeverseSettings['fanActivity']; recentPosts?: WeversePost[] };
+async function prepareArtistPost(characterId: string, community: WeverseCommunity, options?: WeverseArtistOptions) {
+  const activity = options?.communityActivity;
+  const counts = activity ? activityCounts(activity) : undefined;
+  const recent = options?.recentPosts ?? [];
   const resolved = await resolveCharacterGeneration(characterId, community, options);
   const prompt: LLMMessage[] = [
     ...resolved.messages,
@@ -200,19 +210,31 @@ export async function generateWeverseArtistPost(characterId: string, community: 
         "mediaIntent 只表达内容意图，不决定相册还是生图；图片来源由宿主 Media Resolver 决定。",
         "必须使用角色本人最自然的语言作为 original；若 original 不是简体中文，同时给出忠实自然的简体中文 translated；若 original 本身就是简体中文，两者相同。",
         "只输出 JSON，不要 Markdown。格式：{\"postType\":\"text或voice\",\"mediaReason\":\"真实视觉分享动机，无图留空\",\"original\":\"...\",\"translated\":\"...\",\"photoDescription\":\"...或空\",\"mediaIntent\":\"selfie等或空\"}",
+        ...(counts ? [
+          `同一次响应还要输出粉丝帖 posts（${counts.postRange} 篇）、针对新艺人帖的粉丝评论 comments（${counts.commentRange} 条）。元素均为 {displayName,original,translated}。粉丝仅知道公开信息，不得引用角色私密资料。双语一起返回。艺人有意愿时可用 artistReply:{commentIndex,original,translated} 回应本轮 comments 中一条已可见评论（index 从 0 开始），也可省略。`,
+          recent.length ? '可选给近期仍活跃的旧帖续评，每帖最多两条。返回 followups:[{postId,comments:[{displayName,original,translated}]}]，只允许下列帖子ID：' + JSON.stringify(recent.map(post=>({id:post.id,body:post.originalBody||post.body,comments:post.comments.slice(-4).map(c=>c.originalBody||c.body)}))) : '',
+        ] : []),
       ].join("\n"),
     },
     { role: "user", content: "现在发一条新的 Weverse Artist Post。" },
   ];
+  return {resolved,prompt,counts,recent};
+}
+
+export async function generateWeverseArtistPost(characterId: string, community: WeverseCommunity, options?: WeverseArtistOptions): Promise<GeneratedWeverseArtistPost> {
+  const {resolved,prompt,counts,recent}=await prepareArtistPost(characterId,community,options);
   const raw = await sendLLMRequest(
     resolved.apiConfig,
     resolved.preset,
     prompt,
     resolved.regexes,
     { characterName: `Weverse:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", translationCharacterId: characterId, appTags: ["weverse", "post"], skipOutputRegex: true },
+    { appId: "weverse", translationCharacterId: characterId, appTags: ["weverse", "post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
-  const parsed = extractJsonObject(raw);
+  return parseArtistPost(extractJsonObject(raw),characterId,counts,recent,options);
+}
+
+function parseArtistPost(parsed:ReturnType<typeof extractJsonObject>, characterId:string, counts:ReturnType<typeof activityCounts>|undefined, recent:WeversePost[], options?:WeverseArtistOptions): GeneratedWeverseArtistPost {
   const original = String(parsed?.original ?? "").trim();
   const translated = String(parsed?.translated ?? original).trim() || original;
   let photoDescription = String(parsed?.photoDescription ?? "").trim();
@@ -221,13 +243,66 @@ export async function generateWeverseArtistPost(characterId: string, community: 
   const mediaIntent = parseMediaIntent(parsed?.mediaIntent);
   const postType: "text" | "voice" = parsed?.postType === "voice" ? "voice" : "text";
   if (!original && !translated) throw new ChatEngineError("这次没有生成有效 Weverse 内容，请重试。");
+  const response = parsed?.artistReply as Record<string, unknown> | undefined;
+  const artistReply = response && typeof response === 'object' && Number.isInteger(response.commentIndex) &&
+    typeof response.original === 'string' && response.original.trim()
+    ? {commentIndex:Number(response.commentIndex),original:response.original.trim(),translated:String(response.translated||response.original).trim()}
+    : undefined;
+  const allowed = new Set(recent.map(post => post.id));
+  const followups = (Array.isArray(parsed?.followups) ? parsed.followups : []).flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    const postId = typeof row.postId === "string" ? row.postId : "";
+    return allowed.delete(postId) ? [{postId,comments:normalizeBilingualItems(row.comments).slice(0,2).map(({displayName,original,translated})=>({displayName,original,translated}))}] : [];
+  });
   return {
+    fanBatch: counts ? { posts: normalizeBilingualItems(parsed?.posts).slice(0,counts.maxPosts), comments: normalizeBilingualItems(parsed?.comments).slice(0,counts.maxComments) } : undefined,
+    followups,
+    artistReply,
     postType,
     original: original || translated,
     translated: translated || original,
     photoDescription: postType === "voice" ? undefined : photoDescription || undefined,
     mediaIntent: postType === "voice" ? undefined : photoDescription ? mediaIntent || "other" : undefined,
   };
+}
+
+export async function generateWeverseCommunities(entries: Array<{characterId:string;community:WeverseCommunity;options:WeverseArtistOptions}>) {
+  const groups = new Map<string, Array<{entry:typeof entries[number];prepared:Awaited<ReturnType<typeof prepareArtistPost>>}>>();
+  const failures:string[]=[];
+  for(const entry of entries){
+    try{
+      const prepared=await prepareArtistPost(entry.characterId,entry.community,entry.options);
+      const {apiConfig,preset,regexes}=prepared.resolved;
+      const key=JSON.stringify([apiConfig.id,preset?.id,regexes]);
+      const group=groups.get(key)||[];
+      group.push({entry,prepared});
+      groups.set(key,group);
+    }catch{failures.push(entry.community.name);}
+  }
+  const results=new Map<string,GeneratedWeverseArtistPost>();
+  for(const group of groups.values()){
+    const first=group[0].prepared.resolved;
+    try{
+      const raw=await sendLLMRequest(first.apiConfig,first.preset,[
+        {role:"system",content:"一次生成多个 Weverse 社区的更新。每个 communityId 是独立社区，每组配置和上下文只用于对应社区；不得交叉引用人设、记忆、帖子、评论、ID 或未公开信息。按各自要求返回 JSON {communities:[{communityId,result:{原有该社区生成格式的所有字段}}]}。只输出 JSON，原样保留 communityId。"},
+        {role:"user",content:JSON.stringify(group.map(({entry,prepared})=>({communityId:entry.community.id,messages:prepared.prompt})))},
+      ],first.regexes,undefined,{appId:"weverse",appTags:["weverse","community_batch"],skipOutputRegex:true,skipWorldline:true});
+      const parsed=extractJsonObject(raw);
+      const rows=Array.isArray(parsed?.communities)?parsed.communities:[];
+      const permitted=new Map(group.map(item=>[item.entry.community.id,item]));
+      for(const row of rows){
+        if(!row||typeof row.communityId!=="string"||!row.result||typeof row.result!=="object")continue;
+        const match=permitted.get(row.communityId);
+        if(!match||results.has(row.communityId))continue;
+        try{
+          results.set(row.communityId,parseArtistPost(row.result,match.entry.characterId,match.prepared.counts,match.prepared.recent,match.entry.options));
+        }catch{ /* Keep the valid communities from this response. */ }
+      }
+      for(const {entry} of group)if(!results.has(entry.community.id))failures.push(entry.community.name);
+    }catch{failures.push(...group.map(({entry})=>entry.community.name));}
+  }
+  return {results,failures};
 }
 
 function recentCommunityContext(posts: WeversePost[], community: WeverseCommunity): string {
@@ -269,7 +344,7 @@ async function resolveCommunityApi(community: WeverseCommunity): Promise<{ apiCo
   const slot = firstMemberId ? resolveBinding(bindings, firstMemberId, "weverse") : undefined;
   const apiConfig = loadApiConfigs().find((item) => item.id === slot?.apiConfigId) ?? loadApiConfigs()[0];
   if (!apiConfig) throw new ChatEngineError("没有可用 API，无法生成社区粉丝内容。");
-  const presets = loadPresets();
+  const presets = loadPresets(firstMemberId);
   let preset = slot?.presetId ? presets.find((item) => item.id === slot.presetId) ?? null : null;
   if (!preset) preset = presets.find((item) => item.builtIn) ?? null;
   const allRegexes = loadRegexes();
@@ -312,7 +387,7 @@ export async function generateWeverseOfficialPost(
     messages,
     resolved.regexes,
     { characterName: `Weverse Official:${community.name}` },
-    { appId: "weverse", appTags: ["weverse", "official-post"], skipOutputRegex: true },
+    { appId: "weverse", appTags: ["weverse", "official-post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
   const parsed = extractJsonObject(raw);
   const original = String(parsed?.original ?? "").trim();
@@ -359,7 +434,7 @@ export async function generateWeverseOfficialNotice(
     },
     { role: "user", content: "现在生成一条正式 Weverse Notice。" },
   ];
-  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Notice:${community.name}` }, { appId: "weverse", appTags: ["weverse", "official-notice"], skipOutputRegex: true });
+  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Notice:${community.name}` }, { appId: "weverse", appTags: ["weverse", "official-notice"], skipOutputRegex: true, skipWorldline: options?.historical === true });
   const parsed = extractJsonObject(raw);
   const title = String(parsed?.title ?? "").trim();
   const original = String(parsed?.original ?? "").trim();
@@ -410,10 +485,10 @@ function normalizeBilingualItems(value: unknown): Array<{ displayName: string; o
   });
 }
 
-function activityCounts(activity: WeverseSettings["fanActivity"]): { postRange: string; commentRange: string; maxPosts: number; maxComments: number } {
-  if (activity === "quiet") return { postRange: "0~1", commentRange: "0~2", maxPosts: 1, maxComments: 2 };
-  if (activity === "lively") return { postRange: "2~4", commentRange: "3~7", maxPosts: 4, maxComments: 7 };
-  return { postRange: "1~3", commentRange: "1~5", maxPosts: 3, maxComments: 5 };
+function activityCounts(activity: WeverseSettings["fanActivity"]) {
+  const posts = contentQuantity(activity === "quiet" ? "wQuietPosts" : activity === "lively" ? "wLivelyPosts" : "wNormalPosts");
+  const comments = contentQuantity(activity === "quiet" ? "wQuietComments" : activity === "lively" ? "wLivelyComments" : "wNormalComments");
+  return {postRange:quantityPrompt(posts), commentRange:quantityPrompt(comments),maxPosts:posts.max??undefined,maxComments:comments.max??undefined};
 }
 
 export async function generateWeverseFanBatch(
@@ -423,7 +498,9 @@ export async function generateWeverseFanBatch(
 ): Promise<{ posts: GeneratedWeverseFanPost[]; comments: GeneratedWeverseFanComment[] }> {
   const resolved = await resolveCommunityApi(community);
   const memberNames = community.memberCharacterIds.map(id => liveMemberName(community, id)).join("、");
-  const counts = activityCounts(options?.activity || "normal");
+  const normalCounts = activityCounts(options?.activity || "normal");
+  const more = options?.includePosts === false && options.targetPost ? contentQuantity("wMore") : null;
+  const counts = more ? {...normalCounts, commentRange:quantityPrompt(more),maxComments:more.max??undefined} : normalCounts;
   const includePosts = options?.includePosts !== false;
   const targetPost = options?.targetPost;
   const now = options?.now ?? new Date();
@@ -433,6 +510,8 @@ export async function generateWeverseFanBatch(
       role: "system",
       content: [
         "你在模拟一个真实的 Weverse 粉丝社区里的普通粉丝，不扮演艺人本人。",
+        contentPrompt(includePosts?'weverse.posts':'weverse.comments'),
+        targetPost?contentPrompt('weverse.comments'):'',
         `Community：${community.name}`,
         `成员：${memberNames || "未提供"}`,
         ...fanLanguageRules(loadWeverseState().settings.fanLanguagePreset),
@@ -458,7 +537,7 @@ export async function generateWeverseFanBatch(
     },
     { role: "user", content: targetPost ? "给这条帖子追加一批自然的粉丝评论。" : "生成这一轮自然的粉丝社区内容。" },
   ];
-  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse:${community.name}` }, { appId: "weverse", appTags: ["weverse", "fan"], skipOutputRegex: true });
+  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse:${community.name}` }, { appId: "weverse", appTags: ["weverse", "fan"], skipOutputRegex: true, skipWorldline: options?.historical === true });
   const parsed = extractJsonObject(raw);
   const fanPosts = normalizeBilingualItems(parsed?.posts).slice(0, counts.maxPosts).map(({ displayName, original, translated }) => ({ displayName, original, translated }));
   const allowedReplyIds = new Set(targetPost?.comments.map((comment) => comment.id) || []);
@@ -508,7 +587,7 @@ export async function generateWeverseArtistReply(
     ],
     resolved.regexes,
     { characterName: `Weverse:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", appTags: ["weverse", "comment-reply"], skipOutputRegex: true },
+    { appId: "weverse", appTags: ["weverse", "comment-reply"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
   const parsed = extractJsonObject(raw);
   if (parsed?.reply === false || String(parsed?.reply).toLowerCase() === "false") return null;
@@ -574,6 +653,7 @@ export async function generateWeverseScheduleBatch(
         "分类：performance舞台/活动，brand品牌/时尚活动，media节目播出/幕后/采访公开，release作品/预告/专辑发布，anniversary纪念节点。visibility统一public。",
         "实际参加的工作calendarSync=true，安排合理准备与通勤，并参考已有占用时段；上线或播出节点calendarSync=false。busyLevel按手机可用程度填1随时回复、2短暂回复、3忙时等待、4无法看手机；发布节点填1。内部工作和私人生活由手机日历管理。",
         worldlineContextForApp("weverse", {publicEvents:true}).slice(0,2400),
+        publicLiveContext("weverse"),
         `现有 Weverse Schedule：\n${existingRows}`,
         `成员手机日历参考：\n${communityCalendarContext(community, now)}`,
         "memberCharacterIds 只能使用上面提供的真实 ID；团体共同活动可填多个。",
@@ -746,7 +826,7 @@ function liveTranscriptContext(live: WeverseLive, community: WeverseCommunity, n
 
 async function publicLiveComments(community:WeverseCommunity, visible:string, count:number){
  const cfg=await resolveCommunityApi(community);
- const raw=await sendLLMRequest(cfg.apiConfig,cfg.preset,[{role:'system',content:'你只生成普通观众的直播评论。只知道已经播出的言语、可见画面和公开日历，不知道主播私下行程、心理、地点和未公开项目。不补造信息；可以不知道、问问题或根据可见线索不确定地猜测。只输出JSON {"comments":[{"displayName":"网名","original":"评论","translated":"中文翻译"}]}。'},{role:'user',content:communityTimeContext(community)+(community.chineseProxyInput !== false ? '\n'+LIVE_CHINESE_PROXY_RULE : '')+'\n已播出的片段：'+visible+'\n生成最多'+count+'条评论。'}],cfg.regexes,undefined,{appId:'weverse',skipOutputRegex:true});
+ const raw=await sendLLMRequest(cfg.apiConfig,cfg.preset,[{role:'system',content:contentPrompt('weverse.live')+fanLanguageRules(loadWeverseState().settings.fanLanguagePreset).join('\n')+'你只生成普通观众的直播评论。只知道已经播出的言语、可见画面和公开日历，不知道主播私下行程、心理、地点和未公开项目。不补造信息；可以不知道、问问题或根据可见线索不确定地猜测。只输出JSON {"comments":[{"displayName":"网名","original":"评论","translated":"中文翻译"}]}。'},{role:'user',content:communityTimeContext(community)+(community.chineseProxyInput !== false ? '\n'+LIVE_CHINESE_PROXY_RULE : '')+'\n'+publicLiveContext('weverse')+'\n已播出的片段：'+visible+'\n生成最多'+count+'条评论。'}],cfg.regexes,undefined,{appId:'weverse',skipOutputRegex:true});
  return normalizeLiveComments(extractJsonObject(raw)?.comments).slice(0,count);
 }
 
@@ -763,7 +843,8 @@ function liveFormatRules(opening = false, liveType: "visual" | "voice" | "auto" 
         ? "本场类型尚未指定。请按角色当时状态自然选择 Video Live（visual）或 Voice Live（voice）；若选择 voice，所有 segment 必须为 speech，绝对不要输出 action 或画面描写。"
         : "这是 Video Live，使用横屏 Live Stage。不要讨论竖屏模板，也不要描述真实视频文件、编码、清晰度等技术细节。",
     "speech 使用该角色本人最自然的语言；若不是简体中文，同时给出简体中文 translated。",
-    liveType === "voice" ? "Voice Live 不输出动作。" : "visual 模式下 action 不是必填：只有角色真的发生了新的动作、姿态变化或环境操作时才输出；动作没变化就完全省略，禁止为了凑格式硬写。action 使用省略主语的现场描写，不写‘他/她/角色/姓名……’这类第三人称主语，不加括号，只写简体中文、不做双语。",
+    liveType === "voice" ? "Voice Live 不输出动作。" : "visual 模式下 action 为观众可见可听的非语言画面，使用简体中文，不做双语；speech 为实际说出口的语言。",
+    liveType === "voice" ? "" : contentPrompt("weverse.stage.role"),
     `粉丝留言要像真实直播间：在线人数远高于活跃发言人数，观众里可以有核心粉丝、普通关注者和路人。${fanLanguageRules(loadWeverseState().settings.fanLanguagePreset)[0]}不要人人都像资深粉丝。`,
     opening
       ? "开场留言以轻松即时反应为主，例如终于开播、爱你、今天好帅/可爱、最近吃什么、是不是瘦了胖了、最近在忙什么等；不要一上来全是深度问题。"
@@ -777,12 +858,12 @@ function liveFormatRules(opening = false, liveType: "visual" | "voice" | "auto" 
 export async function generateWeverseLiveOpening(
   characterId: string,
   community: WeverseCommunity,
-  options?: { theme?: string; now?: Date; liveType?: "visual" | "voice" | "auto"; opportunistic?: boolean },
+  options?: { theme?: string; now?: Date; liveType?: "visual" | "voice" | "auto"; opportunistic?: boolean; historical?:boolean },
 ): Promise<GeneratedWeverseLiveRound> {
   const now = options?.now ?? new Date();
   const available=weverseLiveAvailability(characterId,now.getTime());
   if(!available.free)throw new ChatEngineError(available.reason);
-  const resolved = await resolveCharacterGeneration(characterId, community, { now });
+  const resolved = await resolveCharacterGeneration(characterId, community, { now,historical:options?.historical });
   const theme = String(options?.theme || available.scheduledTheme || "").trim();
   const requestedLiveType = options?.liveType === "voice" || options?.liveType === "visual" ? options.liveType : "auto";
   const raw = await sendLLMRequest(
@@ -798,7 +879,7 @@ export async function generateWeverseLiveOpening(
           options?.opportunistic ? '这是刷新时的一次随性开播机会。结合本人心情、近期生活和世界线中的直播习惯决定现在是否想播；想播时返回shouldStart:true与开场，不想播时只返回{"shouldStart":false}。' : "按本人状态自然开播，延续世界线中设定的直播习惯。",
           theme ? `用户给了一个软主题：${theme}。这是方向，不是脚本；按人设自然发挥、允许跑题。` : "用户没有指定主题。请结合人设、近期经历、当前时间与状态，自然决定为什么突然开播以及想聊什么。",
           "开场先只让最初开播者自己在 Stage 上，不要立刻安排其他艺人连线。",
-          requestedLiveType === "voice" ? "生成本场直播标题、开场的 3~5 个短 speech segment 和 9~14 条初始观众留言。" : "生成本场直播标题、开场的 3~5 个短 segment（以说话为主；visual 模式只有确实出现新动作时才插入 action）和 9~14 条初始观众留言。",
+          requestedLiveType === "voice" ? "生成本场直播标题、开场的 3~5 个短 speech segment 和 9~14 条初始观众留言。" : "生成本场直播标题、开场的 3~5 个短 segment和 9~14 条初始观众留言。",
           `每个 segment 都可以带 characterId；当前只能是最初开播者 ${characterId}。`,
           requestedLiveType === "auto" ? "必须返回 liveType，值只能是 visual 或 voice；按人设和当时情境自然选择，不要永远固定一种。" : `liveType 固定为 ${requestedLiveType}。`,
           "只输出 JSON，不要 Markdown。格式：{\"liveType\":\"visual或voice\",\"title\":\"...\",\"segments\":[{\"kind\":\"speech\",\"characterId\":\"角色ID\",\"original\":\"角色原话\",\"translated\":\"中文翻译\"}],\"comments\":[{\"displayName\":\"...\",\"original\":\"...\",\"translated\":\"...\"}],\"shouldEnd\":false}",
@@ -808,7 +889,7 @@ export async function generateWeverseLiveOpening(
     ],
     resolved.regexes,
     { characterName: `Weverse Live:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true },
+    { appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true,skipWorldline:options?.historical===true },
   );
   const parsed = extractJsonObject(raw);
   if(options?.opportunistic && parsed?.shouldStart === false)return {shouldStart:false,segments:[],comments:[],artistComments:[],viewerJoins:[],viewerLeaves:[],participantJoins:[],participantLeaves:[],shouldEnd:false};
@@ -825,10 +906,10 @@ export async function generateWeverseLiveContinuation(
   characterId: string,
   community: WeverseCommunity,
   live: WeverseLive,
-  options?: { userComments?: string[]; now?: Date },
+  options?: { userComments?: string[]; now?: Date; historical?:boolean },
 ): Promise<GeneratedWeverseLiveRound> {
   const now = options?.now ?? new Date();
-  const resolved = await resolveCharacterGeneration(characterId, community, { now });
+  const resolved = await resolveCharacterGeneration(characterId, community, { now,historical:options?.historical });
   const userComments = (options?.userComments || []).map((item) => item.trim()).filter(Boolean).slice(0, 12);
   const validCommunityIds = new Set(community.memberCharacterIds.filter(id => !id.startsWith("user:")));
   const currentActiveIds = new Set((live.activeCharacterIds?.length ? live.activeCharacterIds : [characterId]).filter((id) => validCommunityIds.has(id)));
@@ -865,8 +946,9 @@ export async function generateWeverseLiveContinuation(
           "允许普通围观艺人随后被主播邀请或自己接入连线：把角色 ID 放进 participantJoins；加入后该角色本轮即可在 segments 里说话。也允许已连线的非最初开播者中途离开，放进 participantLeaves。最初开播者若要离开，应直接 shouldEnd=true，而不是 participantLeaves。",
           live.liveType === "voice" ? "如果 participantJoins 发生，仍然留在同一个语音 Stage，以成员头像和每段 characterId 区分；不要生成动作。" : "如果 participantJoins 发生，不需要视频分屏描述；仍然是同一个文字 Live Stage。多人 Stage 里不要机械轮流说话，谁说几句、谁沉默都按现场自然发生。",
           liveTranscriptContext(live, community, now.getTime()),
+          [...currentActiveIds].map(id=>{const hints=liveInteractionHints(id,Math.max(live.startedAt,live.generatedThrough??live.segments.filter(s=>s.createdAt<=now.getTime()).at(-1)?.createdAt??live.startedAt),now.getTime());return hints?`${liveMemberName(community,id)}：${hints}（只体现实际手机动作，不公开私聊内容或身份）`:"";}).filter(Boolean).join("\n"),
           userComments.length ? `用户自上次推进后已经公开发到直播间的评论如下。可能带有共同社区艺人的公开署名，你不必逐条回应：\n${userComments.map((item, index) => `${index + 1}. ${item}`).join("\n")}` : "用户这一轮没有新的公开评论，只是在继续观看。",
-          "生成接下来的 2~5 个短 segment 和 7~12 条新普通观众留言。以说话为主；只有确实有新动作时才生成 action。",
+          "生成接下来的 2~5 个短 segment 和 7~12 条新普通观众留言。",
           "如果台词确实回复了一条已有评论，segment 的 replyToCommentIds 数组填写真实评论 ID。否则留空。",
           "每个 segment 必须尽量提供 characterId。speech 的 characterId 只能来自当前 Stage 角色或本轮 participantJoins。action 若属于某个角色也给 characterId。",
           "可以生成 0~2 条艺人评论；artistComments 里的角色不能是当前 Stage 角色。主播通常会更容易注意艺人评论并自然回应，但不是强制。",
@@ -878,7 +960,7 @@ export async function generateWeverseLiveContinuation(
     ],
     resolved.regexes,
     { characterName: `Weverse Live:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true },
+    { appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true,skipWorldline:options?.historical===true },
   );
   const parsed = extractJsonObject(raw);
 

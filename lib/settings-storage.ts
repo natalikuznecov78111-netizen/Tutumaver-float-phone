@@ -1,3 +1,5 @@
+// Share 076: character bindings inherit preset text and override only module enabled flags.
+import {applyPresetModuleOverrides} from "./preset-module-overrides";
 import { loadCharacters, saveCharacters } from "./character-storage";
 import { scopeUserIdentity, isUserKnowledgeLevel, userKnowledgeLevel } from "./user-knowledge";
 import type {
@@ -18,7 +20,7 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION } from "./builtin-preset";
+import { createBuiltinPreset, BUILTIN_PRESET_VERSION, repairBuiltinChatImmersion } from "./builtin-preset";
 import {
     NOVELAI_DEFAULT_MODEL,
     NOVELAI_DEFAULT_NOISE_SCHEDULE,
@@ -201,11 +203,11 @@ function stripRemovedBuiltinFeaturePrompts(preset: PresetConfig): PresetConfig {
     return { ...preset, prompts, prompt_order: promptOrder };
 }
 
-export function loadPresets(): PresetConfig[] {
+export function loadPresets(characterId?:string): PresetConfig[] {
     if (typeof window === "undefined") return [];
     try {
         const cachedPresets = readPresetsCache();
-        const presets: PresetConfig[] = cachedPresets.map(stripDeprecatedPresetFields).map(stripRemovedBuiltinFeaturePrompts);
+        const presets: PresetConfig[] = cachedPresets.map(stripDeprecatedPresetFields).map(stripRemovedBuiltinFeaturePrompts).map(repairBuiltinChatImmersion);
         let shouldPersistCleanup = JSON.stringify(cachedPresets) !== JSON.stringify(presets);
 
         // Ensure built-in preset exists and is up-to-date
@@ -226,7 +228,7 @@ export function loadPresets(): PresetConfig[] {
             savePresets(presets);
         }
 
-        return presets;
+        return characterId ? presets.map(preset=>applyPresetModuleOverrides(preset,loadBindingConfig(),characterId)) : presets;
     } catch {
         return [];
     }
@@ -668,6 +670,7 @@ export function loadApiConfigs(): ApiConfig[] {
 export function saveApiConfigs(configs: ApiConfig[]): void {
     if (typeof window === "undefined") return;
     kvSet(API_CONFIGS_KEY, JSON.stringify(configs.map(normalizeApiConfig)));
+    window.dispatchEvent(new Event("settings-api-configs-updated"));
 }
 
 // --- Voice Configs ──────────────────────────────────────────
@@ -723,6 +726,7 @@ export const DEFAULT_IMAGE_GENERATION_SETTINGS: ImageGenerationSettings = {
         presets: [DEFAULT_NOVELAI_PRESET],
     },
     characterReferences: {},
+    userReferences: {},
     imageHosting: {
         provider: "none",
         imgbbApiKey: "",
@@ -786,6 +790,22 @@ function normalizeImageGenerationSettings(settings: Partial<ImageGenerationSetti
                     y: Math.max(0, Math.min(1, crop.y)),
                     size,
                 }
+                : { x: 0.27, y: 0.12, size: 0.46 },
+        };
+    }
+    const rawUserRefs = settings?.userReferences && typeof settings.userReferences === "object" ? settings.userReferences : {};
+    const userRefs: ImageGenerationSettings["characterReferences"] = {};
+    for (const [identityId, rawRef] of Object.entries(rawUserRefs)) {
+        if (!rawRef || typeof rawRef !== "object") continue;
+        const crop = rawRef.faceCrop;
+        userRefs[identityId] = {
+            assetId: typeof rawRef.assetId === "string" && rawRef.assetId ? rawRef.assetId : undefined,
+            updatedAt: typeof rawRef.updatedAt === "number" ? rawRef.updatedAt : Date.now(),
+            featurePrompt: typeof rawRef.featurePrompt === "string" ? rawRef.featurePrompt : "",
+            enabled: rawRef.enabled !== false,
+            faceCrop: crop && typeof crop.x === "number" && typeof crop.y === "number"
+                ? { x: Math.max(0, Math.min(1, crop.x)), y: Math.max(0, Math.min(1, crop.y)),
+                    size: Math.max(0.18, Math.min(1, typeof crop.size === "number" ? crop.size : 0.46)) }
                 : { x: 0.27, y: 0.12, size: 0.46 },
         };
     }
@@ -857,6 +877,7 @@ function normalizeImageGenerationSettings(settings: Partial<ImageGenerationSetti
         activeOpenAiPresetId,
         novelai,
         characterReferences: refs,
+        userReferences: userRefs,
         imageHosting: {
             ...DEFAULT_IMAGE_GENERATION_SETTINGS.imageHosting,
             ...hosting,
@@ -1125,18 +1146,14 @@ export function resolveBinding(
         if (slot.regexIds && slot.regexIds.length > 0) resolved.regexIds = [...slot.regexIds];
     };
 
-    // APP 默认高于全局默认；即使没有角色（例如群聊），也必须生效。
-    if (appId && config.appDefaults?.[appId]) {
-        applySlot(config.appDefaults[appId]!, false);
-    }
-
-    if (!characterId) return resolved;
-
-    // Apply character defaults
-    const charBinding = config.characterBindings.find(b => b.characterId === characterId);
-    if (charBinding) {
-        applySlot(charBinding.defaults);
-    }
+    const charBinding = characterId ? config.characterBindings.find(b => b.characterId === characterId) : undefined;
+    // The two Browser bindings are scoped to their own app. A world book/API chosen
+    // in "all APPs → Browser/反查手机浏览器" must override generic character defaults;
+    // the character's explicit override for this same Browser is still strongest.
+    const isolatedBrowser = appId === "browser" || appId === "checkphone_browser";
+    if (isolatedBrowser && charBinding) applySlot(charBinding.defaults);
+    if (appId && config.appDefaults?.[appId]) applySlot(config.appDefaults[appId]!, false);
+    if (!isolatedBrowser && charBinding) applySlot(charBinding.defaults);
 
     // 角色的专属 APP 覆盖是最精确的一层，优先级最高。
     if (appId && charBinding?.appOverrides[appId]) {

@@ -31,6 +31,7 @@ export type TheqooImage = {
 };
 
 export type TheqooPost = {
+  refreshBatch?: number;
   forumLanguage?: TheqooForumLanguage | "zh";
   id: string;
   category: string;

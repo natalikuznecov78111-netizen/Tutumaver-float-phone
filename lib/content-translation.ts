@@ -32,7 +32,7 @@ export async function translateContentTexts(texts: string[], appId: string, char
 }
 /** Only replaces existing bilingual fields. Descriptions, IDs, reasoning and Chinese-only content remain unchanged. */
 export async function translateGeneratedContent(raw: string, appId: string, characterId?: string, fallback?: ApiConfig, signal?: AbortSignal): Promise<string> {
-  if (!["chat", "group_chat", "moments", "weverse", "lysn", "twitter", "reading", "interview_magazine", "diary", "sms", "phone"].includes(appId)) return raw;
+  if (!["chat", "group_chat", "moments", "lysn", "reading", "interview_magazine", "sms", "phone"].includes(appId)) return raw;
   const slot = resolveBinding(loadBindingConfig(), characterId, appId);
   if (!slot.translationApiConfigId) return raw; // Existing double-language generation is the compatible fallback.
   const assignments: Array<{ original: string; write: (value: string) => void }> = [];
@@ -50,20 +50,6 @@ export async function translateGeneratedContent(raw: string, appId: string, char
       if (typeof row.originalTitle === "string" && row.originalTitle.trim()) assignments.push({ original: row.originalTitle, write: value => { row.translatedTitle = value; } });
       for (const [key, child] of Object.entries(row)) if (key !== "original" && key !== "translated") walk(child);
     };
-    if (appId === "diary" && !Array.isArray(object)) {
-      const source = object as Record<string, unknown>;
-      if (typeof source.body === "string" && /[가-힣ぁ-んァ-ンa-zA-Z]/.test(source.body)) {
-        const translation = JSON.parse(JSON.stringify(Object.fromEntries(["title", "mood", "weather", "tags", "body", "blocks"].filter(key => source[key] !== undefined).map(key => [key, source[key]])))) as Record<string, unknown>;
-        const gather = (value: unknown, key = "") => {
-          if (Array.isArray(value)) { value.forEach((item, index) => { if (typeof item === "string" && item.trim()) assignments.push({ original: item, write: result => { value[index] = result; } }); else gather(item); }); }
-          else if (value && typeof value === "object") for (const [field, child] of Object.entries(value as Record<string, unknown>)) {
-            if (typeof child === "string" && child.trim() && ["title", "mood", "weather", "body", "text", "replacement", "caption"].includes(field)) assignments.push({ original: child, write: result => { (value as Record<string, unknown>)[field] = result; } });
-            else if (typeof child === "object") gather(child, field);
-          }
-        };
-        gather(translation); source.translation = translation;
-      }
-    }
     walk(object);
     if (!assignments.length) return raw;
     const result = await translateContentTexts(assignments.map(item => item.original), appId, characterId, fallback, signal);

@@ -1,5 +1,6 @@
+import {contentQuantity,quantityPrompt} from "./content-quantity";
 import { loadTheqooPrompt } from "./theqoo-prompt-settings";
-import { forumMaterialCandidates, forumMaterialText, planForumMaterials } from "./theqoo-materials";
+import { forumMaterialCandidates, forumMaterialText } from "./theqoo-materials";
 import { worldlineContextForApp } from "./worldline-storage";
 import { schedulePublicContentSuffix } from "./schedule-public-content";
 import { calendarPublicClues } from "./calendar-public-clues";
@@ -119,6 +120,7 @@ export async function generateTheqooPosts(
   translationEnabled = true,
   recentPosts: TheqooPost[] = [],
   forumLanguage: TheqooForumLanguage = "ko",
+  onFollowups?: (rows: Record<string, TheqooComment[]>) => void,
 ): Promise<TheqooPost[]> {
   const config = getForumConfig();
   const presets = loadPresets();
@@ -131,15 +133,12 @@ export async function generateTheqooPosts(
     .then(data => Array.isArray(data?.titles) ? data.titles.slice(0, 8).filter((value: unknown): value is string => typeof value === "string") : [])
     .catch(() => []);
 
-  const materials = await planForumMaterials(config, boundSocialWorldBooks("theqoo"), [
-    worldlineContextForApp("theqoo", {publicEvents:true, focusText:keyword}),
-    keyword ? `搜索：${keyword}` : "随机刷新，允许完全独立于设定人物的日常话题。",
-    schedules ? `已开启的公开日程参考：${schedules}` : "",
-    `近期已聊话题（避免重复）：${recentPosts.slice(0,30).map(p=>p.topicKey || p.titleTranslated || p.titleOriginal).join("；").slice(0,1800)}`,
-    headlines.length ? `真实新闻标题线索：${headlines.join("；")}` : "",
-  ].filter(Boolean).join("\n"), direction);
-  const world = materials.facts;
-
+  const world = selectedWorldBookText(worldBookIds, keyword || direction);
+  const recentBatches = [...new Set(recentPosts.flatMap(post => post.refreshBatch === undefined ? [] : [post.refreshBatch]))].sort((a,b) => b - a).slice(0, 2);
+  const refreshBatch = (recentBatches[0] ?? 0) + 1;
+  const followupCandidates = onFollowups ? recentPosts.filter(post => recentBatches.includes(post.refreshBatch ?? 0) && post.comments.length >= 5)
+    .sort((a,b) => Number(b.comments.some(c => c.pendingRefresh)) - Number(a.comments.some(c => c.pendingRefresh)) || b.createdAt - a.createdAt).slice(0, 3) : [];
+  const oldThreads = followupCandidates.map(post => ({ id: post.id, title: post.titleOriginal, language: theqooPostLanguage(post), comments: post.comments.slice(-5).map(comment => comment.original) }));
   const languageRule = translationEnabled
     ? `内容语言：帖子标题、正文、普通评论需要同时给自然韩语和自然简体中文。韩语要像真实韩国匿名论坛网友；中文要准确保留韩网语气。文字图例外：所有文字图只允许简体中文，不要生成韩文，也不要给文字图做翻译。`
     : `内容语言：帖子标题、正文和全部评论只生成简体中文，不要生成任何韩文版本。中文要有“韩网内容翻译成中文后”的语感，可以保留韩国论坛常见的句法、情绪词、ㅋㅋ/ㅠㅠ 等网络感，但正文和回复本体都只写中文。文字图也只允许简体中文。`;
@@ -152,51 +151,39 @@ export async function generateTheqooPosts(
     ? `只输出 JSON：{"posts":[{"category":"생활","topicKey":"中文事件或话题短语","titleOriginal":"韩文","titleTranslated":"中文","bodyOriginal":"韩文","bodyTranslated":"中文","views":1234,"imageTexts":["中文文字图，可空"],"comments":[{"original":"韩文","translated":"中文","isOP":false}]}]}。`
     : `只输出 JSON：{"posts":[{"category":"생활","topicKey":"中文事件或话题短语","title":"中文","body":"中文","views":1234,"imageTexts":["中文文字图，可空"],"comments":[{"text":"中文","isOP":false}]}]}。`;
 
-  const prompt = `你在生成当代韩国匿名论坛 theqoo 风格内容。时间背景为 ${new Date().getFullYear()} 年韩国。匿名署名统一为 무명의 더쿠。只引用配置绑定中为 theqoo 选择的世界书，不读取其他世界书。\n世界书：\n${world || "无"}\n近期韩国新闻标题（只能作为话题线索，不得据此猜测未提供的新闻细节，也不代表论坛热度）：${headlines.length ? headlines.join("；") : "未获取到实时标题，可生成普通日常，但不要虚构真实热点"}\n${searchRule}\n用户内容方向：${direction}\n本轮选题候选（可取舍，不是逐条复述）：${materials.topics || "自由构思不同的日常话题"}\n普通板块只能是：뉴스(新闻)、정보(资讯)、생활(生活)、잡담(闲谈)、유머(幽默)、뷰티(美妆)、영화·방송(影视)、아이돌(偶像)。HOT 是独立生成的热议板块，普通板块帖子不能按浏览量复制进 HOT。不要设为 전체。每篇给出具体的中文 topicKey，同一新闻事件、同一个生活故事即使换标题也要用同一个主题，不要拆成多篇。\n${opPolicy}\n${languageRule}\n每篇恰好 10 条完整且不同的匿名评论。少数帖子可以带一张文字图；文字图只写中文，格式 imageTexts:["中文文字内容"]，没有就 []。文字图是公告截图、整理卡或网友自制文字卡，不生成真人照片；偶像板块默认不配图。现实人物和作品的事实不可凭空编造为已发生的新闻；世界书中的虚构设定可自然融入。${schema}`;
+  const commentRange=contentQuantity('forumInitial');
+  const prompt = `你在生成当代韩国匿名论坛 theqoo 风格内容。时间背景为 ${new Date().getFullYear()} 年韩国。匿名署名统一为 무명의 더쿠。只引用配置绑定中为 theqoo 选择的世界书，不读取其他世界书。\n世界书：\n${world || "无"}\n近期韩国新闻标题（只能作为话题线索，不得据此猜测未提供的新闻细节，也不代表论坛热度）：${headlines.length ? headlines.join("；") : "未获取到实时标题，可生成普通日常，但不要虚构真实热点"}\n${searchRule}\n用户内容方向：${direction}\n本轮选题候选（可取舍，不是逐条复述）：在本批直接构思不同的日常话题\n普通板块只能是：뉴스(新闻)、정보(资讯)、생활(生活)、잡담(闲谈)、유머(幽默)、뷰티(美妆)、영화·방송(影视)、아이돌(偶像)。HOT 是独立生成的热议板块，普通板块帖子不能按浏览量复制进 HOT。不要设为 전체。每篇给出具体的中文 topicKey，同一新闻事件、同一个生活故事即使换标题也要用同一个主题，不要拆成多篇。\n${opPolicy}\n${languageRule}\n每篇 ${quantityPrompt(commentRange)} 条完整且不同的匿名评论。少数帖子可以带一张文字图；文字图只写中文，格式 imageTexts:["中文文字内容"]，没有就 []。文字图是公告截图、整理卡或网友自制文字卡，不生成真人照片；偶像板块默认不配图。现实人物和作品的事实不可凭空编造为已发生的新闻；世界书中的虚构设定可自然融入。${schema}`;
 
   const items: Record<string, unknown>[] = [];
   const recentCount = Math.min(100, recentPosts.length);
   const seenTopics: Pick<TheqooPost, "titleOriginal" | "titleTranslated" | "topicKey">[] = recentPosts.slice(0, recentCount);
-  const batches = [{ count: 2, hot: true }, { count: 4, hot: false }, { count: 4, hot: false }];
-  for (let batch = 0; batch < batches.length; batch++) {
-    const plan = batches[batch];
-    const scheduleInstruction = schedules
-      ? `可选公开日程素材：${schedules}。标题与安排可用于预告讨论，具体内容遵守资料中的解锁状态。按选题自然引用，也可以完全不提；已在前批讨论的安排不重复成帖。`
-      : "本轮没有开启日程参考。";
-    let accepted = 0;
-    for (let attempt = 0; accepted < plan.count && attempt < 3; attempt++) {
-      const needed = plan.count - accepted;
-      const recentTopics = [...seenTopics.slice(0, 35), ...seenTopics.slice(recentCount)]
-        .map(item => item.topicKey || item.titleTranslated || item.titleOriginal).filter(Boolean).slice(-45);
-      let parsed: { posts?: unknown[] };
-      try {
-        const raw = await sendLLMRequest(config, preset, [
-          { role: "system", content: `${theqooLanguagePrompt(prompt, forumLanguage, translationEnabled)}\n本批只生成 ${needed} 篇帖子，每篇 10 条评论；这是整次刷新中第 ${batch + 1} 批。帖子可能发布于今天、昨天或前天；叙述事件时请符合当日时间线，评论可发生在发帖之后直到本次刷新。${plan.hot ? "这一批全部是 HOT 专属帖，category 必须为 HOT。话题要有自然热议感，不能照搬普通新闻帖。" : "这一批只生成普通板块帖子，category 不得为 HOT；尽量混合不同板块。"}${scheduleInstruction}\n以下主题已有帖子，不能换标题重写同一件事：${recentTopics.join("；") || "暂无"}。同一批内也不能重复事件、人物话题或生活故事。相同世界线进展在本次刷新中合并成一个话题；旧进展有新的后续时再自然延续。` },
-          { role: "user", content: "生成这一批，只输出 JSON。" },
-        ], [], undefined, { appId: "theqoo", appTags: ["theqoo", "forum", "anonymous"], skipOutputRegex: true });
-        const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
-        if (start < 0 || end <= start) continue;
-        parsed = JSON.parse(raw.slice(start, end + 1)) as { posts?: unknown[] };
-      } catch { continue; }
-      for (const value of Array.isArray(parsed.posts) ? parsed.posts : []) {
-        if (accepted >= plan.count) break;
-        if (!value || typeof value !== "object") continue;
-        const row = value as Record<string, unknown>;
-        const titleOriginal = translationEnabled ? pickText(row.titleOriginal, 180) : (pickText(row.title, 220) || pickText(row.titleTranslated, 220));
-        const titleTranslated = translationEnabled ? pickText(row.titleTranslated, 220) : titleOriginal;
-        const body = translationEnabled ? pickText(row.bodyOriginal, 1600) : (pickText(row.body, 1800) || pickText(row.bodyTranslated, 1800));
-        if (!titleOriginal || !body || !Array.isArray(row.comments) || row.comments.length < 10) continue;
-        const candidate = { titleOriginal, titleTranslated: titleTranslated || titleOriginal, topicKey: pickText(row.topicKey, 80) };
-        if (seenTopics.some(previous => sameTopic(previous, candidate))) continue;
-        const category = plan.hot ? "HOT" : ((THEQOO_CATEGORIES as readonly string[]).includes(String(row.category)) && row.category !== "HOT" ? String(row.category) : "잡담");
-        items.push({ ...row, category, topicKey: candidate.topicKey });
-        seenTopics.push(candidate);
-        accepted++;
-      }
-    }
+  const hotRange=contentQuantity('forumHot'), postRange=contentQuantity('forumPosts');
+  const raw = await sendLLMRequest(config, preset, [
+    { role: "system", content: theqooLanguagePrompt(prompt, forumLanguage, translationEnabled) +
+      `\n在一个响应中生成 ${quantityPrompt(hotRange)} 篇 HOT 和 ${quantityPrompt(postRange)} 篇普通帖，保持各帖内容、译文和评论对应，避免重复已有主题。已有主题：${seenTopics.slice(0, 35).map(post => post.topicKey || post.titleTranslated || post.titleOriginal).join("；")}。公开日程：${schedules || "无"}。公开世界背景：${worldlineContextForApp("theqoo", {publicEvents:true, focusText:keyword})}。` +
+      (oldThreads.length ? `\n可选给这些旧帖续评，冷帖跳过，每个最多两条。沿用每帖语言。与 posts 一起返回 threads:[{postId,comments:[{original,translated,isOP}]}]，postId 必须原样使用：${JSON.stringify(oldThreads)}` : "") },
+    { role: "user", content: "生成本批内容，只输出 JSON。" },
+  ], [], undefined, { appId: "theqoo", appTags: ["theqoo", "forum", "anonymous"], skipOutputRegex: true });
+  const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("没有生成有效帖子。");
+  const parsed = JSON.parse(raw.slice(start, end + 1)) as { posts?: unknown[]; threads?: unknown[] };
+  let hot = 0, ordinary = 0;
+  for (const value of Array.isArray(parsed.posts) ? parsed.posts : []) {
+    if (!value || typeof value !== "object") continue;
+    const row = value as Record<string, unknown>;
+    const titleOriginal = translationEnabled ? pickText(row.titleOriginal, 180) : pickText(row.title, 220) || pickText(row.titleTranslated, 220);
+    const titleTranslated = translationEnabled ? pickText(row.titleTranslated, 220) : titleOriginal;
+    const body = translationEnabled ? pickText(row.bodyOriginal, 1600) : pickText(row.body, 1800) || pickText(row.bodyTranslated, 1800);
+    if (!titleOriginal || !body) continue;
+    const candidate = { titleOriginal, titleTranslated: titleTranslated || titleOriginal, topicKey: pickText(row.topicKey, 80) };
+    if (seenTopics.some(previous => sameTopic(previous, candidate))) continue;
+    const category = (THEQOO_CATEGORIES as readonly string[]).includes(String(row.category)) ? String(row.category) : "잡담";
+    if (category === "HOT" ? hot >= (hotRange.max ?? Infinity) : ordinary >= (postRange.max ?? Infinity)) continue;
+    if (category === "HOT") hot++; else ordinary++;
+    items.push({ ...row, category, topicKey: candidate.topicKey });
+    seenTopics.push(candidate);
   }
-
-  if (items.filter(item => item.category === "HOT").length < 2) throw new Error("HOT 帖子不足 2 篇，请重新刷新。");
+  if (onFollowups && Array.isArray(parsed.threads)) onFollowups(parseTheqooFollowups(parsed.threads, followupCandidates, 2));
 
   const now = Date.now();
   const postTimes = refreshPostTimes(items.length, now);
@@ -224,8 +211,8 @@ export async function generateTheqooPosts(
     if (!titleOriginal || !bodyOriginal) return [];
 
     const postAt = postTimes[index];
-    const commentTimes = refreshCommentTimes(postAt, 10, now);
-    const comments = Array.isArray(row.comments) ? row.comments.slice(0, 10).flatMap((comment, cIndex) => {
+    const commentTimes = refreshCommentTimes(postAt, Array.isArray(row.comments) ? row.comments.length : 0, now);
+    const comments = Array.isArray(row.comments) ? row.comments.slice(0, commentRange.max ?? undefined).flatMap((comment, cIndex) => {
       if (!comment || typeof comment !== "object") return [];
       const c = comment as Record<string, unknown>;
       const original = translationEnabled ? pickText(c.original, 450) : (pickText(c.text, 500) || pickText(c.translated, 500) || pickText(c.original, 500));
@@ -239,7 +226,6 @@ export async function generateTheqooPosts(
         authoredByOP: !noOP && c.isOP === true,
       }];
     }) : [];
-    if (comments.length !== 10) return [];
 
     const images = Array.isArray(row.imageTexts) && category !== "아이돌"
       ? row.imageTexts.slice(0, 1).flatMap((value, imageIndex) => {
@@ -267,11 +253,11 @@ export async function generateTheqooPosts(
       comments,
       images,
       favorite: false,
+      refreshBatch,
     } satisfies TheqooPost];
   });
 
-  if (posts.filter(post => post.category === "HOT").length < 2) throw new Error("HOT 帖子或评论不足，请重新刷新。");
-  if (posts.length < 5) throw new Error("这次生成的评论不足，请重试。");
+
   return posts;
 }
 
@@ -284,6 +270,7 @@ export async function generateTheqooMoreComments(
   const originalLanguage = theqooPostLanguage(post);
   const language = originalLanguage === "ja" ? "ja" : "ko";
   translationEnabled = originalLanguage !== "zh";
+  const range=contentQuantity('forumMore');
   const config = getForumConfig();
   const world = selectedWorldBookText(worldBookIds, `${post.titleOriginal} ${post.titleTranslated} ${post.bodyOriginal} ${post.bodyTranslated}`);
   const noOP = post.authoredByUser === true || post.category === "뉴스" || post.category === "정보";
@@ -294,22 +281,21 @@ export async function generateTheqooMoreComments(
     ? `{"comments":[{"original":"韩文","translated":"中文","isOP":false}]}`
     : `{"comments":[{"text":"中文","isOP":false}]}`;
   const raw = await sendLLMRequest(config, null, [
-    { role: "system", content: theqooLanguagePrompt(`继续生成韩国匿名论坛帖下方此前尚未显示的评论。只参考选中的世界书：${world || "无"}。帖子分类：${post.category}。${opPolicy}内容风格：${loadTheqooPrompt()}。恰好续写 10 条不同的匿名评论，不要复述已有评论，不要替用户发言，也不要把用户尚待下一次首页刷新的评论当成已被网友看到。${noOP ? "不能生成楼主回复，isOP 全部为 false。" : "可以自然出现原楼主补充，但不强制。"}${languageRule}只输出 JSON：${schema}。` , language, translationEnabled) },
-    { role: "user", content: JSON.stringify({ title: translationEnabled ? post.titleOriginal : post.titleTranslated || post.titleOriginal, body: translationEnabled ? post.bodyOriginal : post.bodyTranslated || post.bodyOriginal, recentComments: post.comments.filter(c => !c.pendingRefresh).slice(-22).map(c => ({ text: translationEnabled ? c.original : c.translated || c.original, isOP: post.authoredByUser ? c.authoredByUser === true : c.authoredByOP === true })) }) },
+    { role: "system", content: theqooLanguagePrompt(`继续生成韩国匿名论坛帖下方此前尚未显示的评论。只参考选中的世界书：${world || "无"}。帖子分类：${post.category}。${opPolicy}内容风格：${loadTheqooPrompt()}。续写 ${quantityPrompt(range)} 条不同的匿名评论，不要复述已有评论，不要替用户发言，也用户评论是普通网友发言，可以回应也可以忽略；如果是用户自己的帖子，用户追评就是楼主补充，更容易被注意，但不保证回复。${noOP ? "不能生成楼主回复，isOP 全部为 false。" : "可以自然出现原楼主补充，但不强制。"}${languageRule}只输出 JSON：${schema}。` , language, translationEnabled) },
+    { role: "user", content: JSON.stringify({ title: translationEnabled ? post.titleOriginal : post.titleTranslated || post.titleOriginal, body: translationEnabled ? post.bodyOriginal : post.bodyTranslated || post.bodyOriginal, recentComments: post.comments.slice(-22).map(c => ({ text: translationEnabled ? c.original : c.translated || c.original, isOP: post.authoredByUser ? c.authoredByUser === true : c.authoredByOP === true })) }) },
   ], [], undefined, { appId: "theqoo", appTags: ["theqoo", "comments"], skipOutputRegex: true });
   const start = raw.indexOf("{"), end = raw.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("评论生成失败，请重试。");
   const parsed = JSON.parse(raw.slice(start, end + 1)) as { comments?: unknown[] };
-  if (!Array.isArray(parsed.comments) || parsed.comments.length < 10) throw new Error("这次评论不足 10 条，请重试。");
+  if (!Array.isArray(parsed.comments)) throw new Error("本次未生成有效评论。");
   const now = Date.now();
-  const comments = parsed.comments.slice(0, 10).flatMap((value, index) => {
+  const comments = parsed.comments.slice(0, range.max ?? undefined).flatMap((value, index) => {
     if (!value || typeof value !== "object") return [];
     const row = value as Record<string, unknown>;
     const original = translationEnabled ? pickText(row.original, 450) : (pickText(row.text, 500) || pickText(row.translated, 500) || pickText(row.original, 500));
     if (!original) return [];
     return [{ id: `tqm_${now}_${post.id}_${index}`, original, translated: translationEnabled ? (pickText(row.translated, 500) || original) : original, createdAt: now + index * 1000, authoredByOP: !noOP && row.isOP === true }];
   });
-  if (comments.length !== 10) throw new Error("这次评论不足 10 条，请重试。");
   return comments;
 }
 
@@ -344,7 +330,7 @@ export async function generateTheqooCommentFollowups(
   const raw = await sendLLMRequest(config, null, [
     {
       role: "system",
-      content: `你在模拟匿名论坛下一次“刷新页面”后自然出现的评论增量。只允许使用用户为论坛选择的世界书：${world || "无"}。每个输入帖子这一次必须新增 5 到 8 条匿名网友评论，数量随机，不要每帖固定相同。新增评论可以回应用户刚刚留下的 pending 评论，也可以继续原帖其他争论，不要让所有人都机械回复用户同一句。用户发表评论后不是即时得到回复，而是到了这次刷新才可能被看到。所有评论区都允许吐槽、反驳、冷嘲、阴阳、跑题和小规模吵架，也允许没人站用户这边。${opPolicy}内容风格：${loadTheqooPrompt()}。 如果 authoredByUser:true，原楼主就是用户本人，绝对不能替用户生成任何 isOP:true 的楼主发言；只有 AI 原帖且分类不是 뉴스/정보 时，AI 才可以让原楼主自然回来补充。${languageRule} 每个帖子必须沿用输入 language 指定的语言：ja 的 original 用日语、中文保留日语语感，ko 用韩语；zh 用中文且 original/text 与 translated 一致。不要因本次界面切换改写旧帖语言。只输出 JSON：${schema}`,
+      content: `你在模拟匿名论坛下一次“刷新页面”后自然出现的评论增量。只允许使用用户为论坛选择的世界书：${world || "无"}。首页刷新以新帖为主；每个旧帖可选择不新增评论，或者自然新增 1 到 8 条匿名网友评论，不必每帖都有后续。新增评论可以回应用户刚刚留下的 pending 评论，也可以继续原帖其他争论，不要让所有人都机械回复用户同一句。用户在别人的帖子下只是普通网友，可以完全无人回应，楼主也不必回应。用户在自己帖子下的追评是楼主补充，更容易受到关注，但不保证回应。所有评论区都允许吐槽、反驳、冷嘲、阴阳、跑题和小规模吵架，也允许没人站用户这边。${opPolicy}内容风格：${loadTheqooPrompt()}。 如果 authoredByUser:true，原楼主就是用户本人，绝对不能替用户生成任何 isOP:true 的楼主发言；只有 AI 原帖且分类不是 뉴스/정보 时，AI 才可以让原楼主自然回来补充。${languageRule} 每个帖子必须沿用输入 language 指定的语言：ja 的 original 用日语、中文保留日语语感，ko 用韩语；zh 用中文且 original/text 与 translated 一致。不要因本次界面切换改写旧帖语言。只输出 JSON：${schema}`,
     },
     { role: "user", content: JSON.stringify(input) },
   ], [], undefined, { appId: "theqoo", appTags: ["theqoo", "comments"], skipOutputRegex: true });
@@ -355,10 +341,14 @@ export async function generateTheqooCommentFollowups(
   const parsed = JSON.parse(raw.slice(start, end + 1)) as { threads?: unknown[] };
   if (!Array.isArray(parsed.threads)) throw new Error("后续评论格式无效，请下次刷新重试。");
 
+  return parseTheqooFollowups(parsed.threads, pending, 8);
+}
+
+function parseTheqooFollowups(threads: unknown[], pending: TheqooPost[], limit: number) {
   const result: Record<string, TheqooComment[]> = {};
   const pendingById = new Map(pending.map(post => [post.id, post]));
   const now = Date.now();
-  for (const item of parsed.threads) {
+  for (const item of threads) {
     if (!item || typeof item !== "object") continue;
     const thread = item as Record<string, unknown>;
     const id = String(thread.postId || "");
@@ -366,7 +356,7 @@ export async function generateTheqooCommentFollowups(
     if (!post) continue;
     const translationEnabled = theqooPostLanguage(post) !== "zh";
     const noOP = post.authoredByUser === true || post.category === "뉴스" || post.category === "정보";
-    const comments = Array.isArray(thread.comments) ? thread.comments.slice(0, 8).flatMap((value, index) => {
+    const comments = Array.isArray(thread.comments) ? thread.comments.slice(0, limit).flatMap((value, index) => {
       if (!value || typeof value !== "object") return [];
       const row = value as Record<string, unknown>;
       const original = translationEnabled ? pickText(row.original, 450) : (pickText(row.text, 500) || pickText(row.translated, 500) || pickText(row.original, 500));
@@ -380,10 +370,10 @@ export async function generateTheqooCommentFollowups(
         authoredByOP: !noOP && row.isOP === true,
       }];
     }) : [];
-    if (comments.length < 5) continue;
+    if (!Array.isArray(thread.comments)) continue;
     result[id] = comments;
   }
 
-  // 只有成功生成 5~8 条的帖子才视为本轮已处理；其余 pending 会保留到下次刷新。
+  // 显式返回空评论也视为本轮已评估；未返回的帖子下次可重试。
   return result;
 }

@@ -7,6 +7,7 @@
 @import "../styles/phone-shell.css";
 @import "../styles/widgets.css";
 @import "../styles/chat.css";
+@import "../styles/chat-shared-cards.css";
 @import "../styles/character.css";
 @import "../styles/animations.css";
 @import "../styles/music.css";
@@ -22,6 +23,8 @@
 @import "../styles/interview-magazine.css";
 @import "../styles/qa.css";
 @import "../styles/settings-unified.css";
+@import "../styles/resource074.css";
+@import "../styles/resource077.css";
 
 @theme {
   /* 间距 (4px 基准) */

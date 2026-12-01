@@ -273,6 +273,44 @@
 .music-island-actions svg { display: block; width: 30px; height: 30px; filter: drop-shadow(0 1px 2px rgba(255,255,255,.14)); }
 .music-island-actions button:nth-child(2) svg { width: 33px; height: 33px; }
 .music-island-actions button:nth-child(3) svg { transform: rotate(180deg); }
+/* Expanded music island: every control reads the same MusicProvider used by Chat cards. */
+.music-island-player .music-island-detail {width:min(360px,calc(100vw - 28px),calc(var(--phone-screen-width,390px) - 28px));padding:20px 19px 13px;border-radius:34px;background:#050505;box-shadow:0 14px 40px #0005;cursor:default;}
+.music-island-player .music-island-head {gap:12px;align-items:center;}
+.music-island-player .music-island-art {width:58px;height:58px;border-radius:13px;background:#242427 !important;}
+.music-island-player .music-island-art img {display:block;}
+.music-island-player .music-island-title {padding:0;gap:4px;}
+.music-island-player .music-island-title strong {font:inherit;font-size:15px;line-height:1.3;font-weight:650;}
+.music-island-player .music-island-title small {font:inherit;font-size:13px;line-height:1.3;color:#98989e;}
+.music-island-player .music-island-collapse {display:grid;place-items:center;width:32px;height:44px;padding:0;opacity:1;flex:none;}
+.music-island-player .music-island-eq i {background:#c48fd5;}
+.music-island-player .music-island-detail .music-island-eq {height:23px;gap:2px;}
+.music-island-player .music-island-detail .music-island-eq i {width:3px;height:10px;animation-name:island-player-wave;}
+.music-island-player .music-island-detail .music-island-eq i:nth-child(3) {height:18px;}
+.music-island-player .music-island-detail .music-island-eq i:nth-child(5) {animation-delay:-.28s;}
+.music-island-player .music-island-detail .music-island-eq.paused i {height:4px;}
+.music-island-player .music-island-timeline {display:grid;grid-template-columns:35px minmax(0,1fr) 39px;align-items:center;gap:8px;margin:12px 0 3px;}
+.music-island-player .music-island-time {color:#99999f;font-size:11px;line-height:1.4;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.music-island-player .music-island-remaining {text-align:right;}
+.music-island-player .music-island-seek {display:block;width:100%;min-width:0;height:28px;margin:0;padding:0;border:0;outline:0;background:transparent;appearance:none;-webkit-appearance:none;cursor:pointer;touch-action:none;}
+.music-island-player .music-island-seek::-webkit-slider-runnable-track {height:5px;border-radius:5px;background:linear-gradient(to right,#f4f4f6 0 var(--island-progress,0%),#363639 var(--island-progress,0%) 100%);}
+.music-island-player .music-island-seek::-webkit-slider-thumb {appearance:none;-webkit-appearance:none;width:12px;height:12px;margin-top:-3.5px;border:0;border-radius:50%;background:#fff;box-shadow:0 0 0 2px #0002;}
+.music-island-player .music-island-seek::-moz-range-track {height:5px;border-radius:5px;background:#363639;}
+.music-island-player .music-island-seek::-moz-range-progress {height:5px;border-radius:5px;background:#f4f4f6;}
+.music-island-player .music-island-seek::-moz-range-thumb {width:12px;height:12px;border:0;border-radius:50%;background:#fff;}
+.music-island-player .music-island-seek:focus-visible {outline:2px solid #c48fd5;outline-offset:3px;border-radius:8px;}
+.music-island-player .music-island-seek:disabled {cursor:default;opacity:.5;}
+.music-island-player .music-island-actions {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;gap:0;}
+.music-island-player .music-island-actions button {width:44px;height:44px;justify-self:center;padding:5px;color:#f7f7f9;}
+.music-island-player .music-island-actions button svg {width:27px;height:27px;transform:none;filter:none;}
+.music-island-player .music-island-actions .music-island-play svg {width:34px;height:34px;}
+.music-island-player .music-island-actions .music-island-next svg {transform:rotate(180deg);}
+.music-island-player .music-island-actions .music-island-volume-button svg {width:21px;height:21px;}
+.music-island-player .music-island-volume {position:absolute;right:16px;bottom:64px;width:136px;padding:9px 12px;background:#232326;border:1px solid #ffffff1a;border-radius:14px;box-shadow:0 6px 20px #0006;}
+.music-island-player .music-island-volume input {display:block;width:100%;height:24px;margin:0;accent-color:#fff;}
+.phone-shell:has(.music-island-player.music-island-expanded) > .phone-status-bar {z-index:90;}
+@keyframes island-player-wave {to{height:23px;}}
+@media(prefers-reduced-motion:reduce){.music-island-player .music-island-eq i {animation:none;}}
+
 .phone-shell:has(.music-player) > .phone-status-bar { z-index: 90; }
 
 .phone-shell-wrap[data-hide-top-bar="1"] .phone-status-bar>* {
@@ -422,8 +460,8 @@
   --slot-icon-offset-x: calc((var(--slot-size) - var(--slot-icon-width)) / 2);
   margin-top: 2px;
   display: grid;
-  grid-template-columns: repeat(4, var(--slot-size));
-  grid-template-rows: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--desktop-grid-cols, 4), var(--slot-size));
+  grid-template-rows: repeat(var(--desktop-grid-rows, 6), minmax(0, 1fr));
   column-gap: var(--slot-gap-x);
   row-gap: var(--slot-gap-y);
   min-height: 0;
@@ -1237,7 +1275,6 @@
        drop/lift 是用户校准/JS 实测的物理像素，除以 zoom 抵消壳内再放大。 */
     margin-top: calc(-1 * var(--status-bar-drop, 0px) / var(--shell-zoom, 1));
     transform: translate3d(0, calc(-1 * var(--mobile-keyboard-lift, 0px) / var(--shell-zoom, 1)), 0);
-    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform;
   }
 
@@ -1803,3 +1840,36 @@ html[data-zoom-fallback] .phone-shell-wrap {
 }
 .app-notice-switch[aria-checked="true"] { background:var(--notice-accent, var(--c-primary, #1d9bf0)); }
 .app-notice-switch[aria-checked="true"] > i { transform:translateX(14px); }
+
+
+/* Shared operation feedback; message/call banners are intentionally separate. */
+.operation-feedback-toast{position:absolute;top:calc(var(--status-bar-top,12px) + var(--status-bar-height,36px) + 6px)!important;bottom:auto!important;left:50%!important;right:auto!important;transform:translateX(-50%);z-index:10020;width:min(calc(100% - 28px),440px);max-width:440px;box-sizing:border-box;border-radius:14px;background:#fff!important;color:#111!important;padding:12px 14px;border:1px solid #0000000d;box-shadow:0 6px 24px #0002;font-family:inherit;font-size:calc(12px * var(--app-text-scale,1));line-height:1.5;pointer-events:auto;cursor:pointer;overflow-wrap:anywhere;}
+.phone-shell:has(.chat-app[data-chat-theme="dark"]) .operation-feedback-toast,.operation-feedback-toast:where([data-theme="dark"] *,[data-chat-theme="dark"] *,[data-calendar-theme="dark"] *,[data-story-theme="night"] *){background:#000!important;color:#fff!important;border-color:#ffffff26;}
+.operation-feedback-toast :is(strong,p,small,svg){color:inherit!important;}
+/* Configurable desktop grid. Dock and status bar retain their own geometry. */
+.phone-shell .icon-grid { padding-bottom: max(0px, calc(var(--home-grid-bottom-trim, 0px) - 8px)); }
+.phone-shell[data-grid-cols="5"] .icon-grid { --slot-gap-x: 12px; }
+.phone-shell[data-grid-rows="7"] .icon-grid { --slot-gap-y: min(var(--home-row-gap-y, 8px), 8px); }
+.icon-grid .icon-item { min-height: 0; }
+.icon-grid .icon-glyph-box { width: var(--desktop-glyph-size, min(58px,var(--slot-size))); height: var(--desktop-glyph-size, min(58px,var(--slot-size))); }
+.icon-grid .icon-glyph { max-width: 52%; max-height: 52%; }
+.phone-shell[data-grid-hide-labels="true"] .icon-grid .icon-item .icon-label { display:none; }
+.phone-shell[data-grid-hide-labels="true"] .icon-grid .icon-item { align-content:center; }
+.desktop-grid-selects { margin-left:auto; display:flex; gap:6px; align-items:center; flex-shrink:0; }
+.desktop-grid-selects select { font:inherit; font-size:calc(12px * var(--app-text-scale,1)); color:var(--c-text-primary,inherit); border:0; border-radius:8px; background:var(--c-page-body-bg); padding:5px 6px; }
+.desktop-grid-setting .menu-label { min-width:0; }
+
+.operation-feedback-host{display:contents;}
+.operation-feedback-host:has(>aside.operation-feedback-toast,>.chat-operation-feedback)>button.operation-feedback-toast[data-notice-priority="normal"]{display:none;}
+.operation-feedback-host:has(>button[data-notice-priority="urgent"])>:is(aside.operation-feedback-toast,.chat-operation-feedback){display:none;}
+.operation-feedback-host:has(>.chat-operation-feedback)>aside.operation-feedback-toast{display:none;}
+.chat-operation-feedback{text-align:center;}
+
+/* Scale desktop tiles including folder previews; expanded folders, slots and widgets retain their geometry. */
+.phone-shell .icon-grid .icon-item > .icon-glyph-box {
+  width: min(var(--slot-size, 58px), calc(var(--desktop-glyph-size, min(58px,var(--slot-size,58px))) * clamp(.7,var(--desktop-app-icon-scale,1),1.2)));
+  height: min(var(--slot-size, 58px), calc(var(--desktop-glyph-size, min(58px,var(--slot-size,58px))) * clamp(.7,var(--desktop-app-icon-scale,1),1.2)));
+}
+.desktop-icon-size-control { display:flex; align-items:center; justify-content:flex-end; gap:8px; flex:1; min-width:0; }
+.desktop-icon-size-control input { width:100%; max-width:112px; min-width:40px; }
+.desktop-icon-size-control .menu-desc { min-width:38px; text-align:right; white-space:nowrap; }

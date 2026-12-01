@@ -319,7 +319,7 @@ export function buildSelectiveShoppingPrompt(base: string, categories: ShoppingC
   const lines = categories.map(category => {
     const customCategory = custom.find(item => item.id === category.id);
     const rule = customCategory?.match === "store" ? `必须是 ${category.title} 店铺出售的商品，店铺字段填该店` : customCategory?.match === "brand" ? `必须是 ${category.title} 品牌的商品，品牌字段填该品牌` : category.subtitle;
-    return `- ${category.title}：${rule}；生成 ${Math.min(4, each)} 到 ${each} 件。`;
+    return `- ${category.title}：${rule}；${customCategory?.generationPrompt?.trim() ? `本分类生成提示词：${customCategory.generationPrompt}；商品仍须符合分类名称及店铺/品牌/品类匹配条件；` : ""}生成 ${Math.min(4, each)} 到 ${each} 件。`;
   });
   return [
     baseInstruction,

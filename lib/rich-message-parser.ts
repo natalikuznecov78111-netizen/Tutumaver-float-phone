@@ -1,3 +1,5 @@
+import { splitFaceToFaceText } from "./chat-face-to-face";
+import { parseMusicShareFields } from "./music-share-format";
 /**
  * Shared rich-media message parser.
  *
@@ -26,6 +28,7 @@ import {
 // ── Types ──────────────────────────────────────────────
 
 export interface ParsedMessagePart {
+    faceToFaceAction?: boolean;
     content: string;
     mediaType?: ChatMessage["mediaType"];
     mediaData?: ChatMessage["mediaData"];
@@ -257,7 +260,7 @@ const RICH_PATTERNS: {
         },
     },
     {
-        regex: new RegExp(`\\[引用${C}([^\\]]+)\\](.+)`),
+        regex: new RegExp(`\\[引用${C}((?:\\[语音\\])?[^\\]]*)\\](.+)`),
         build: (m) => ({
             content: m[2].trim(),
             mediaType: "quote" as const,
@@ -287,7 +290,7 @@ const RICH_PATTERNS: {
             return {
                 content: "",
                 mediaType: "music_share" as const,
-                mediaData: { musicTitle: title, label: title },
+                mediaData: parseMusicShareFields(title),
             };
         },
     },
@@ -710,7 +713,7 @@ function parseSegment(segment: string, parts: ParsedMessagePart[]) {
 
 // ── Main parser ──────────────────────────────────────────
 
-export function parseAIResponse(rawText: string, previousState: StateValue[]): ParsedAIResponse {
+export function parseAIResponse(rawText: string, previousState: StateValue[], face?:{actions:boolean;streaming?:boolean}): ParsedAIResponse {
     const acceptedAvatarRecommendation = /[\[【]\s*接受头像推荐\s*[\]】]/.test(rawText);
     const declinedAvatarRecommendation = /[\[【]\s*拒绝头像推荐\s*[\]】]/.test(rawText);
     const characterRemarkMatch = rawText.match(/[\[【]\s*(?:给用户备注|给你备注|用户备注)\s*[：:]\s*([^\]】\n]{1,40})\s*[\]】]/);
@@ -770,7 +773,7 @@ export function parseAIResponse(rawText: string, previousState: StateValue[]): P
     const postCleaned = mono.cleaned.replace(/\n{3,}/g, "\n\n").trim();
 
     // 2.5. Merge [引用:...] with following reply text even if separated by newlines
-    const mergedText = postCleaned.replace(/(\[引用[：:][^\]]+\])\s*\n+\s*/g, "$1");
+    const mergedText = postCleaned.replace(/(\[引用[：:](?:\[语音\])?[^\]]*\])\s*\n+\s*/g, "$1");
 
     // 2.6. Collapse blank lines around [表情包:...] so stickers stay in the same segment as adjacent text
     const stickerMerged = mergedText
@@ -778,11 +781,12 @@ export function parseAIResponse(rawText: string, previousState: StateValue[]): P
         .replace(/(\[表情包[：:][^\]]+\])\n\n+/g, "$1\n");
 
     // 3. Split by double newlines (placeholders still in place)
-    const segments = stickerMerged.split(/\n\n+/).map(s => s.trim()).filter(Boolean);
+    const segments = (face ? splitFaceToFaceText(stickerMerged,{newFormat:face.actions,streaming:face.streaming}).flatMap(segment => segment.kind === "action" ? [segment.text] : segment.text.split(/\n\n+/)) : stickerMerged.split(/\n\n+/)).map(s => s.trim()).filter(Boolean);
 
     // 4. Parse each segment
     const parts: ParsedMessagePart[] = [];
     for (const seg of segments) {
+        if(face&&seg.startsWith("【现场动作】")&&seg.endsWith("【/现场动作】")){if(face.actions)parts.push({content:seg,faceToFaceAction:true});continue;}
         parseSegment(seg, parts);
     }
     if (meetingInvite.raw) {

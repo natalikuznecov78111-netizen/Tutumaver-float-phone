@@ -2,6 +2,7 @@ import type { WalletCurrency } from "./wallet-types";
 export type CheckPhoneAppId =
   | "phone"
   | "messages"
+  | "browser"
   | "photos"
   | "chat"
   | "shopping"
@@ -16,6 +17,7 @@ export type CheckPhoneAppId =
   | "music"
   | "x"
   | "reddit"
+  | "youtube"
   | "bilibili"
   | "instagram"
   | "telegram"
@@ -85,6 +87,32 @@ export type CheckPhoneMessagesPayload = {
   headerSubtitle: string;
   featuredThreadId?: string;
   threads: CheckPhoneMessageThread[];
+};
+
+export type CheckPhoneBrowserHistoryItem = {
+  id: string;
+  title: string;
+  urlLabel: string;
+  createdAt: string;
+  content: string;
+  context: string;
+  innerThought: string;
+};
+
+export type CheckPhoneBrowserBookmark = {
+  id: string;
+  title: string;
+  urlLabel: string;
+  categoryLabel: string;
+  content: string;
+  reason: string;
+};
+
+export type CheckPhoneBrowserPayload = {
+  headerTitle: string;
+  headerSubtitle: string;
+  history: CheckPhoneBrowserHistoryItem[];
+  bookmarks: CheckPhoneBrowserBookmark[];
 };
 
 export type CheckPhonePhotoTone = "silver" | "graphite" | "mist" | "shadow";
@@ -454,6 +482,59 @@ export type CheckPhoneBilibiliPayload = {
   headerSubtitle: string;
   watchHistory: CheckPhoneBilibiliHistoryVideo[];
   favorites: CheckPhoneBilibiliFavoriteVideo[];
+};
+
+export type CheckPhoneYoutubeProfile = {
+  name: string;
+  handle: string;
+  bio: string;
+  lastActiveAt: string;
+};
+
+export type CheckPhoneYoutubeHistoryVideo = {
+  id: string;
+  title: string;
+  channelName: string;
+  icon?: string;
+  createdAt: string;
+  durationLabel: string;
+  playCount: number;
+  progressLabel: string;
+  stateNote: string;
+  feeling: string;
+};
+
+export type CheckPhoneYoutubeWatchLaterVideo = {
+  id: string;
+  title: string;
+  channelName: string;
+  icon?: string;
+  createdAt: string;
+  durationLabel: string;
+  playCount: number;
+  stateNote: string;
+  feeling: string;
+};
+
+export type CheckPhoneYoutubeLikedVideo = {
+  id: string;
+  title: string;
+  channelName: string;
+  icon?: string;
+  createdAt: string;
+  durationLabel: string;
+  playCount: number;
+  stateNote: string;
+  feeling: string;
+};
+
+export type CheckPhoneYoutubePayload = {
+  headerTitle: string;
+  headerSubtitle: string;
+  profile?: CheckPhoneYoutubeProfile;
+  watchHistory: CheckPhoneYoutubeHistoryVideo[];
+  watchLater: CheckPhoneYoutubeWatchLaterVideo[];
+  likedVideos: CheckPhoneYoutubeLikedVideo[];
 };
 
 export type CheckPhoneRedditProfile = {
@@ -1054,6 +1135,7 @@ export type CheckPhonePromptSecondaryTag =
   | "manifest"
   | "phone"
   | "messages"
+  | "browser"
   | "photos"
   | "messenger"
   | "shopping"
@@ -1068,6 +1150,7 @@ export type CheckPhonePromptSecondaryTag =
   | "music"
   | "x"
   | "reddit"
+  | "youtube"
   | "bilibili"
   | "instagram"
   | "telegram"
@@ -1083,6 +1166,7 @@ export type CheckPhoneTagProfile = {
 export const CHECKPHONE_DOCK_APP_IDS: CheckPhoneAppId[] = [
   "phone",
   "messages",
+  "browser",
   "photos",
 ];
 
@@ -1103,6 +1187,7 @@ export const CHECKPHONE_OPTIONAL_POOL_APP_IDS: CheckPhoneAppId[] = [
   "music",
   "x",
   "reddit",
+  "youtube",
   "bilibili",
   "instagram",
   "telegram",
@@ -1116,6 +1201,7 @@ export const CHECKPHONE_OPTIONAL_SELECTION_COUNT = 8;
 export const CHECKPHONE_APP_SPECS: Record<CheckPhoneAppId, CheckPhoneAppSpec> = {
   phone: { id: "phone", label: "电话", englishLabel: "Phone" },
   messages: { id: "messages", label: "信息", englishLabel: "Messages" },
+  browser: { id: "browser", label: "浏览器", englishLabel: "Browser" },
   photos: { id: "photos", label: "相册", englishLabel: "Photos" },
   chat: { id: "chat", label: "聊天", englishLabel: "Chat" },
   shopping: { id: "shopping", label: "购物", englishLabel: "Shopping" },
@@ -1130,6 +1216,7 @@ export const CHECKPHONE_APP_SPECS: Record<CheckPhoneAppId, CheckPhoneAppSpec> = 
   music: { id: "music", label: "音乐", englishLabel: "Music" },
   x: { id: "x", label: "X", englishLabel: "X" },
   reddit: { id: "reddit", label: "Reddit", englishLabel: "Reddit" },
+  youtube: { id: "youtube", label: "YouTube", englishLabel: "YouTube" },
   bilibili: { id: "bilibili", label: "B站", englishLabel: "Bilibili" },
   instagram: { id: "instagram", label: "Instagram", englishLabel: "Instagram" },
   telegram: { id: "telegram", label: "Telegram", englishLabel: "Telegram" },
@@ -1146,6 +1233,7 @@ const CHECKPHONE_PROMPT_APP_ORDER: CheckPhoneAppId[] = [
 const CHECKPHONE_APP_PROMPT_TAGS: Record<CheckPhoneAppId, Exclude<CheckPhonePromptSecondaryTag, "manifest">> = {
   phone: "phone",
   messages: "messages",
+  browser: "browser",
   photos: "photos",
   chat: "messenger",
   shopping: "shopping",
@@ -1160,6 +1248,7 @@ const CHECKPHONE_APP_PROMPT_TAGS: Record<CheckPhoneAppId, Exclude<CheckPhoneProm
   music: "music",
   x: "x",
   reddit: "reddit",
+  youtube: "youtube",
   bilibili: "bilibili",
   instagram: "instagram",
   telegram: "telegram",
@@ -1171,6 +1260,7 @@ export const CHECKPHONE_PROMPT_SECONDARY_TAG_LABELS: Record<CheckPhonePromptSeco
   manifest: "清单",
   phone: CHECKPHONE_APP_SPECS.phone.label,
   messages: CHECKPHONE_APP_SPECS.messages.label,
+  browser: CHECKPHONE_APP_SPECS.browser.label,
   photos: CHECKPHONE_APP_SPECS.photos.label,
   messenger: CHECKPHONE_APP_SPECS.chat.label,
   shopping: CHECKPHONE_APP_SPECS.shopping.label,
@@ -1185,6 +1275,7 @@ export const CHECKPHONE_PROMPT_SECONDARY_TAG_LABELS: Record<CheckPhonePromptSeco
   music: CHECKPHONE_APP_SPECS.music.label,
   x: CHECKPHONE_APP_SPECS.x.label,
   reddit: CHECKPHONE_APP_SPECS.reddit.label,
+  youtube: CHECKPHONE_APP_SPECS.youtube.label,
   bilibili: CHECKPHONE_APP_SPECS.bilibili.label,
   instagram: CHECKPHONE_APP_SPECS.instagram.label,
   telegram: CHECKPHONE_APP_SPECS.telegram.label,

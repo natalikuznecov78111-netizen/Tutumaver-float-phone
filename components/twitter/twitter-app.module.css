@@ -486,3 +486,8 @@
 .calendarSourceName { display:block; width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:.82em; line-height:1.5; font-weight:400; }
 
 .noticeSetting { min-height:42px; padding:0 0 6px; border-bottom:1px solid #e8edf1; font-size:.93em; --notice-accent:#1d9bf0; }
+
+.composeTranslation{flex:none;padding:0 0 10px;color:var(--tw-blue)}
+.composeTranslation>summary{font-size:1em;font-weight:700;line-height:1.5;cursor:pointer;color:var(--tw-blue)}
+.composeTranslation>label{display:flex;flex-direction:column;gap:6px;margin-top:8px;font-size:.86em;color:var(--tw-muted)}
+.composeTranslation input{box-sizing:border-box;width:100%;min-width:0;padding:10px 12px;border:1px solid #dce4e9;border-radius:10px;background:transparent;color:inherit;font:inherit;outline-color:var(--tw-blue)}

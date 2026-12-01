@@ -1,13 +1,19 @@
 "use client";
+import { GroupShareTargets } from "@/components/chat/group-share-targets";
+
+import { openSharedChatSession } from '@/lib/chat-notification-events';
+import { resolveChatShareSession } from '@/lib/chat-share-targets';
+
+import {useSnapshotNavigation} from "@/lib/shared-snapshot-navigation";
 import { AppNotificationSetting, useSocialNotices } from "@/components/social/app-notifications";
 import { readSocialTarget } from "@/lib/social-notifications";
 
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Clock3, Plus, RefreshCw, Send, Settings2, Share2, Trash2, X } from "lucide-react";
-import { createOrGetSession, pushChatMessage } from "@/lib/chat-storage";
+import { pushChatMessage } from "@/lib/chat-storage";
 import type { QuestionBoxSnapshot } from "@/lib/question-box-chat";
 import { loadCharacters } from "@/lib/character-storage";
-import { generateBoxAnswers, generateBoxQuestions, generateBoxTopic, translateBoxUserAnswer } from "@/lib/question-box-engine";
+import { generateBoxAnswers, generateBoxQuestions, generateBoxRefresh, translateBoxUserAnswer } from "@/lib/question-box-engine";
 import { resolveUserIdentity, USER_IDENTITIES_UPDATED_EVENT } from "@/lib/settings-storage";
 import { emptyBoxState, loadBoxState, newBoxId, saveBoxState, type BoxProfile, type BoxQuestion, type BoxSession, type BoxState, type BoxTopicMode } from "@/lib/question-box-storage";
 import styles from "./question-box-app.module.css";
@@ -37,6 +43,7 @@ async function imageData(file: File, cover: boolean): Promise<string> {
 
 export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onNotice?: (text: string) => void }) {
   const [state, setState] = useState<BoxState>(() => loadBoxState());
+ useSnapshotNavigation('question_box',target=>{const source=loadBoxState().sessions.find(box=>box.id===(target.parentId||target.id));if(!source?.questions.some(q=>q.id===target.id)){onNotice?.('原问题已删除，已分享的快照仍可查看');return;}setBoxId(source.id);setBoxOrigin(source.endsAt>Date.now()?'home':'archive');setPage('box');window.setTimeout(()=>document.getElementById('question-'+target.id)?.scrollIntoView({block:'center'}),100);});
   useEffect(()=>{const fn=(e:Event)=>{const n=(e as CustomEvent).detail;if(n.app==='question_box'){setBoxId(n.targetId);setPage('box');}};window.addEventListener('social-notification-open',fn);return()=>window.removeEventListener('social-notification-open',fn);},[]);
   const [page, setPage] = useState<Page>("home");
   const [boxOrigin, setBoxOrigin] = useState<"home" | "archive">("home");
@@ -106,36 +113,41 @@ export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onN
     setState(prev => ({ ...prev, sessions: [...rows, ...prev.sessions] })); setModal(null); setSelectedCharacters([]); setTopic(""); setPage("home");
     onNotice?.(`已为 ${rows.length} 位 C 开箱，进各自的箱子刷新后才会收到问题。`);
   };
-  const refresh = async (mode: "questions" | "answers" | "both" = "questions") => {
-    const target = box; if (!target || !boxOpen || busy) return;
+  const refresh = async (mode: "questions" | "answers" = "questions") => {
+    const target = box;
+    if (!target || !boxOpen || busy) return;
     setModal(null);
+    if (mode === "answers" && (target.ownerId === "user" || !target.questions.some(question => !question.answer))) {
+      onNotice?.("暂无待答问题。");
+      return;
+    }
     setBusy(true);
     try {
-      const messages: string[] = [];
-      if (mode !== "answers") {
-        try {
-          const count = randomCount(target.maxQuestions);
-          const actualTopic = target.topicMode === "persona" && !target.topic ? await generateBoxTopic(target.ownerId) : target.topic;
-          const batch = await generateBoxQuestions({ ...target, topic: actualTopic }, count);
-          if (Date.now() >= target.endsAt) { setNow(Date.now()); onNotice?.("本期已结束，新问题没有加入。"); return; }
-          updateBox(target.id, row => ({ ...row, topic: actualTopic || row.topic, questions: [...row.questions, ...batch], lastArrivalAt: Date.now() }));
-          messages.push(`收到 ${batch.length} 条新问题`);
-        } catch (error) { if (mode === "questions") throw error; messages.push("收题失败"); }
+      const requested = mode === "questions" ? randomCount(target.maxQuestions) : 0;
+      const batch = mode === "questions"
+        ? await generateBoxRefresh(target, requested)
+        : { questions: [], answers: await generateBoxAnswers(target, true), topic: target.topic };
+      const now = Date.now();
+      if (now >= target.endsAt) { setNow(now); onNotice?.("本期已结束，本轮内容未加入。"); return; }
+      const found = new Map(batch.answers.map(answer => [answer.id, answer]));
+      if (batch.questions.length || found.size) {
+        updateBox(target.id, row => ({
+          ...row,
+          topic: row.topic || batch.topic,
+          lastArrivalAt: batch.questions.length ? now : row.lastArrivalAt,
+          questions: [...row.questions.map(question => {
+            const answer = !question.answer && found.get(question.id);
+            return answer ? { ...question, answer: { original: answer.original, translated: answer.translated, createdAt: now } } : question;
+          }), ...batch.questions],
+        }));
       }
-      if (mode !== "questions" && target.ownerId !== "user") {
-        try {
-          const answers = await generateBoxAnswers(target);
-          if (Date.now() >= target.endsAt) { setNow(Date.now()); onNotice?.("本期已结束，没有发布新回答。"); return; }
-          const found = new Map(answers.map(answer => [answer.id, answer]));
-          if (found.size) updateBox(target.id, row => ({ ...row, questions: row.questions.map(question => {
-            const result = !question.answer && found.get(question.id);
-            return result ? { ...question, answer: { original: result.original, translated: result.translated, createdAt: Date.now() } } : question;
-          }) }));
-          messages.push(found.size ? `有 ${found.size} 条新回答` : "暂时没有新回答");
-        } catch (error) { if (mode === "answers") throw error; messages.push("查看回答失败"); }
-      }
-      onNotice?.(`${messages.join("，")}。`);
-    } catch (error) { onNotice?.(error instanceof Error ? error.message : "刷新失败，请重试。"); } finally { setBusy(false); }
+      const notices = mode === "questions" ? [`本次新增 ${batch.questions.length} 道问题${batch.questions.length < requested ? "，低于本轮目标" : ""}`] : [];
+      if (found.size) notices.push(`收到 ${found.size} 条新回答`);
+      else if (mode === "answers") notices.push("本次没有生成可用回答");
+      onNotice?.(`${notices.join("；")}。`);
+    } catch (error) {
+      onNotice?.(error instanceof Error ? error.message : "刷新失败，请重试。");
+    } finally { setBusy(false); }
   };
   const answer = async (questionId: string) => {
     if (!box || box.ownerId !== "user" || !boxOpen || busy || !draft.trim()) return;
@@ -182,7 +194,7 @@ export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onN
   };
   const shareTo = (characterId: string) => {
     if (!share) return;
-    const session = createOrGetSession(characterId);
+    const session = resolveChatShareSession(characterId);
     const answer = share.answer;
     const context = [
       "[提问箱分享快照 · 以下为卡片资料]",
@@ -199,10 +211,9 @@ export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onN
     });
     setModal(null);
     setShare(null);
-    window.dispatchEvent(new CustomEvent("chat-messages-updated", { detail: { sessionId: session.id } }));
-    window.dispatchEvent(new CustomEvent("open-app", { detail: { appId: "chat", sessionId: session.id } }));
+    openSharedChatSession(session.id);
   };
-  const questionCard = (row: BoxQuestion) => <article key={row.id} className={styles.questionCard}>
+  const questionCard = (row: BoxQuestion) => <article key={row.id} id={"question-"+row.id} className={styles.questionCard}>
     <div className={styles.questionTop}><span>匿名提问</span><span>{at(row.createdAt)}</span></div>
     <strong>{row.text}</strong>
     {row.answer && <div className={styles.inlineAnswer}><span>{display(box!.ownerId, !boxOpen, box!)}的回答</span><p>{row.answer.original}</p>{row.answer.translated !== row.answer.original && <p className={styles.translation}>{row.answer.translated}</p>}</div>}
@@ -245,12 +256,12 @@ export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onN
       {modal === "user" && <><label className={styles.field}>本期主题 <small>选填</small><input placeholder="不填就随便问问" value={topic} maxLength={100} onChange={e => setTopic(e.target.value)}/></label><DurationPicker value={duration} setValue={setDuration} custom={customDuration} setCustom={setCustomDuration}/><CountPicker value={maxQuestions} setValue={setMaxQuestions}/><p className={styles.hint}>开启后是空箱，进入箱子点刷新才会收题。</p><button className={styles.primary} onClick={startUser}>开始开箱</button></>}
       {modal === "characters" && <><p className={styles.hint}>不选择 C，就随机开启一部分尚未开箱的 C；主题和开放时长也会随机。</p><div className={styles.characterGrid}>{characters.map(c => <button key={c.id} className={selectedCharacters.includes(c.id) ? styles.characterSelected : ""} onClick={() => setSelectedCharacters(prev => prev.includes(c.id) ? prev.filter(id => id !== c.id) : [...prev, c.id])}><span>{state.profiles[c.id]?.avatarUrl || c.avatar ? <img src={state.profiles[c.id]?.avatarUrl || c.avatar || ""} alt=""/> : c.name.slice(0, 1)}</span>{state.profiles[c.id]?.nickname || c.name}{selectedCharacters.includes(c.id) && <Check size={13}/>}</button>)}</div><div className={styles.field}>本期主题<div className={styles.segment}><button className={topicMode === "custom" ? styles.selected : ""} onClick={() => setTopicMode("custom")}>自己指定</button><button className={topicMode === "persona" ? styles.selected : ""} onClick={() => setTopicMode("persona")}>由 TA 定</button><button className={topicMode === "free" ? styles.selected : ""} onClick={() => setTopicMode("free")}>随便问</button></div>{topicMode === "custom" && <input placeholder="给选中的 C 设置主题" value={topic} maxLength={100} onChange={e => setTopic(e.target.value)}/>}</div><DurationPicker value={duration} setValue={setDuration} custom={customDuration} setCustom={setCustomDuration} random/><CountPicker value={maxQuestions} setValue={setMaxQuestions}/><button className={styles.primary} onClick={startCharacters}>开启提问箱</button></>}
       {modal === "delivery" && <><textarea className={styles.deliveryText} placeholder="写下想匿名问 TA 的问题…" value={draft} maxLength={600} onChange={e => setDraft(e.target.value)}/><div className={styles.segment}><button className={deliveryMode === "solo" ? styles.selected : ""} onClick={() => setDeliveryMode("solo")}>单独投递</button><button className={deliveryMode === "mixed" ? styles.selected : ""} onClick={() => setDeliveryMode("mixed")}>混入其他问题</button></div><p className={styles.hint}>两种方式对 TA 都只显示匿名；投递后不会立刻回答。</p><button className={styles.primary} disabled={!draft.trim()} onClick={() => void deliver()}>投递问题</button></>}
-      {modal === "refresh" && <><p className={styles.refreshHint}>这次想更新什么？看回答不会增加问题，C 也可能暂时不答。</p><div className={styles.refreshChoices}>
-        <button className={styles.refreshChoice} onClick={() => void refresh("questions")}><span className={styles.refreshIcon}><Plus size={17}/></span><span className={styles.refreshText}><strong>收新问题</strong><small>随机收到几道匿名提问</small></span><ChevronRight size={16}/></button>
-        <button className={styles.refreshChoice} onClick={() => void refresh("answers")}><span className={styles.refreshIcon}><Check size={17}/></span><span className={styles.refreshText}><strong>看新回答</strong><small>只看看 C 回了哪些旧问题</small></span><ChevronRight size={16}/></button>
-        <button className={styles.refreshChoice} onClick={() => void refresh("both")}><span className={styles.refreshIcon}><RefreshCw size={16}/></span><span className={styles.refreshText}><strong>同时刷新</strong><small>收新问题，也查看已有问题的回答</small></span><ChevronRight size={16}/></button>
+      {modal === "refresh" && <><p className={styles.refreshHint}>这次想更新什么？</p><div className={styles.refreshChoices}>
+        <button className={styles.refreshChoice} onClick={() => void refresh("questions")}><span className={styles.refreshIcon}><Plus size={17}/></span><span className={styles.refreshText}><strong>收新问题</strong><small>收一批匿名提问，TA 也可能挑旧题回答</small></span><ChevronRight size={16}/></button>
+        {box?.ownerId !== "user" && <button className={styles.refreshChoice} onClick={() => void refresh("answers")}><span className={styles.refreshIcon}><Check size={17}/></span><span className={styles.refreshText}><strong>查看新回答</strong><small>有待答题时，请 TA 挑至少一道回答</small></span><ChevronRight size={16}/></button>}
+
       </div></>}
-      {modal === "share" && (characters.length ? <div className={styles.characterGrid}>{characters.map(c => <button key={c.id} onClick={() => shareTo(c.id)}><span>{c.avatar ? <img src={c.avatar} alt=""/> : c.name.slice(0, 1)}</span>{c.name}</button>)}</div> : <p className={styles.hint}>还没有可以分享的角色。</p>)}
+      {modal === "share" && <GroupShareTargets onSelect={shareTo}/>}{modal === "share" && (characters.length ? <div className={styles.characterGrid}>{characters.map(c => <button key={c.id} onClick={() => shareTo(c.id)}><span>{c.avatar ? <img src={c.avatar} alt=""/> : c.name.slice(0, 1)}</span>{c.name}</button>)}</div> : <p className={styles.hint}>还没有可以分享的角色。</p>)}
       {modal === "participants" && <><p className={styles.hint}>默认每次从引入的 C 中随机抽一部分提问，也可能有陌生人。指定后只有勾选的 C 和陌生人参与。</p><button className={styles.choiceRow} onClick={() => setParticipants(undefined)}><span>随机抽取 C</span>{!participants && <Check size={16}/>}</button><div className={styles.characterGrid}>{characters.map(c => <button key={c.id} className={participants?.includes(c.id) ? styles.characterSelected : ""} onClick={() => setParticipants(prev => prev?.includes(c.id) ? prev.filter(id => id !== c.id) : [...(prev || []), c.id])}>{state.profiles[c.id]?.nickname || c.name}{participants?.includes(c.id) && <Check size={13}/>}</button>)}</div><button className={styles.primary} onClick={updateParticipants}>保存本期设置</button></>}
     </section></div>}
 

@@ -23,9 +23,11 @@ type ResolvedDiaryEntryGeneration = {
 };
 
 function addDiaryLanguageRule(messages: LLMMessage[],characterId?:string): LLMMessage[] {
+  let style="";try{style=JSON.parse(kvGet("ai_phone_icity_v1")||"{}").accounts?.find((a:{id:string})=>a.id===characterId)?.diaryStyle||"";}catch{}
   let language="";try{language=JSON.parse(kvGet("ai_phone_icity_v1")||"{}").accounts?.find((a:{id:string})=>a.id===characterId)?.language||"";}catch{}
   const requested=({zh:"简体中文",ko:"韩语",ja:"日语",en:"英语"} as Record<string,string>)[language];
   return [...messages, { role: "system", content: [
+    style?`本角色的日记风格（个人及交换日记按对应说明使用）：${style}`:"",
     requested?`日记语言规则：用户在 iCity 为此账号明确选择了${requested}，本篇日记使用${requested}。`:"日记语言规则：根据角色设定中的国籍、母语和长期使用语言，让角色以自己的日常母语写日记；不要默认写中文，也不要把国籍当作唯一语言依据。",
     "原文的 title、mood、weather、tags、body 和 blocks 必须使用角色的日记语言。",
     "同时在 JSON 的 translation 字段输出对应的准确简体中文翻译，结构为 {title,mood,weather,tags,body,blocks}，blocks 与原文逐项对应且类型一致。",
@@ -49,7 +51,7 @@ async function resolveDiaryEntryGeneration(
   const apiConfig = loadApiConfigs().find(entry => entry.id === slot.apiConfigId);
   if (!apiConfig) throw new ChatEngineError(`找不到 ${character.name} 的 API 配置。`);
 
-  const presets = loadPresets();
+  const presets = loadPresets(character.id);
   let preset = slot.presetId ? presets.find(entry => entry.id === slot.presetId) ?? null : null;
   if (!preset) preset = presets.find(entry => entry.builtIn) ?? null;
 

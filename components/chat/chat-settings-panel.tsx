@@ -1,4 +1,7 @@
 "use client";
+import {OfflineMusicIconSetting} from "./offline-music-icon-setting";
+import {DEFAULT_FACE_TO_FACE_ACTION_PROMPT} from "@/lib/chat-face-to-face";
+import { ChatCallArchivesPage } from "./chat-call-archives-page";
 
 import { loadCallFirstSpeaker, saveCallFirstSpeaker, type CallFirstSpeaker } from "@/lib/call-first-speaker";
 import {InspectionPermissionSettings} from "./inspection-permission-settings";
@@ -40,6 +43,7 @@ import {
     type GroupAdminAction,
 } from "@/lib/group-admin";
 import { clearChatOfflineTurns } from "@/lib/chat-offline-storage";
+
 import { canSetGroupNickname, groupMemberAvatar, groupMemberName } from "@/lib/group-chat-profile";
 import { removeChatSessionCompletely } from "@/lib/chat-session-remove";
 import { triggerBlacklistReaction, triggerDeleteFriendReaction } from "@/lib/friend-request-engine";
@@ -64,7 +68,7 @@ import { getSchemes, saveScheme, deleteScheme, type CSSScheme } from "@/lib/css-
 import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
 import { KeyboardAutoSendDebounceItem } from "@/components/chat/keyboard-auto-send-debounce-item";
 import { SessionChatSoundsSection } from "@/components/chat/session-chat-sounds";
-import { ChevronRight, Image as ImageIcon, Video, Mic, UserMinus, UserPlus, Users, Pin, Ban, MessageSquare, Search, AlertCircle, Code, Laptop, Trash2, Smile, Sparkles, X, Play, Upload, Download, Save, FolderOpen, Camera, RefreshCw, UtensilsCrossed, type LucideIcon } from "lucide-react";
+import { ChevronRight, Image as ImageIcon, Video, Mic, UserMinus, UserPlus, Users, Pin, Ban, MessageSquare, Search, AlertCircle, Code, Laptop, Phone, Trash2, Smile, Sparkles, X, Play, Upload, Download, Save, FolderOpen, Camera, RefreshCw, UtensilsCrossed, type LucideIcon } from "lucide-react";
 import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -476,12 +480,17 @@ export function ChatSettingsPanel({
     const [visionImagePromptLimit, setVisionImagePromptLimit] = useState(() => resolveVisionImagePromptLimit(session));
     const [visionLimitUsesGlobal, setVisionLimitUsesGlobal] = useState(session.visionImagePromptLimitUsesGlobal !== false);
     const [bilingualTranslationEnabled, setBilingualTranslationEnabled] = useState(session.bilingualTranslationEnabled !== false);
+    const [faceActions,setFaceActions]=useState(!!session.faceToFaceActions);
+    const [faceColor,setFaceColor]=useState(session.faceToFaceActionColor||"");
+    const [faceSize,setFaceSize]=useState(session.faceToFaceActionSize??100);
+    const [facePrompt,setFacePrompt]=useState(session.faceToFaceActionPrompt||DEFAULT_FACE_TO_FACE_ACTION_PROMPT);
     const [offlineSummaryRetry, setOfflineSummaryRetry] = useState(session.offlineSummaryRetry !== false);
     const [collapseBilingualTranslation, setCollapseBilingualTranslation] = useState(session.collapseBilingualTranslation !== false);
     const [discardInvalidStickers, setDiscardInvalidStickers] = useState(session.discardInvalidStickers === true);
     // 流式生成：按会话区分（线上/线下），存 ChatSession 字段，默认关
     const [streamOnline, setStreamOnline] = useState(session.streamOnline === true);
     const [streamOffline, setStreamOffline] = useState(session.streamOffline === true);
+
     const defaultBilingualPrompt = session.isGroup ? DEFAULT_GROUP_CHAT_BILINGUAL_PROMPT : DEFAULT_CHAT_BILINGUAL_PROMPT;
     const defaultOfflineBilingualPrompt = session.isGroup ? DEFAULT_GROUP_OFFLINE_CHAT_BILINGUAL_PROMPT : DEFAULT_OFFLINE_CHAT_BILINGUAL_PROMPT;
     const [bilingualTranslationPrompt, setBilingualTranslationPrompt] = useState(session.bilingualTranslationPrompt || defaultBilingualPrompt);
@@ -509,6 +518,7 @@ export function ChatSettingsPanel({
     const [showSearch, setShowSearch] = useState(false);
     // TA 的电脑：翻看角色云端电脑（连接了角色电脑才显示入口）
     const [showComputer, setShowComputer] = useState(false);
+    const [showCallArchives, setShowCallArchives] = useState(false);
     const [searchQuery, setSearchQuery] = useState("");
     const [submittedSearchQuery, setSubmittedSearchQuery] = useState("");
     const [searchHistoryMessages, setSearchHistoryMessages] = useState<ChatMessage[]>([]);
@@ -1206,6 +1216,11 @@ export function ChatSettingsPanel({
                         <div className="menu-label-group"><span className="menu-label">TA 给我点外卖</span><span className="menu-desc">{allowCharacterTakeout ? `${userTakeoutLocation || "未填我的位置"} · ${characterTakeoutLocation || "未填 TA 的位置"}` : "关闭 · 设置双方位置后可开启"}</span></div>
                         <div className="menu-right"><span className="menu-desc mr-1">{allowCharacterTakeout ? "已开启" : "未开启"}</span><ChevronRight size={16} /></div>
                     </button>}
+                    <button className="menu-item" onClick={() => setShowCallArchives(true)}>
+                        <ChatInfoIcon icon={Phone} color={BINDING_ACCENTS.voice} />
+                        <div className="menu-label-group"><span className="menu-label">通话记录</span><span className="menu-desc">语音／视频文字归档</span></div>
+                        <div className="menu-right"><ChevronRight size={16} /></div>
+                    </button>
                     <button className="menu-item" onClick={openSearchPanel}>
                         <ChatInfoIcon icon={Search} color={BINDING_ACCENTS.api} />
                         <div className="menu-label-group"><span className="menu-label">查找聊天记录</span></div>
@@ -1588,6 +1603,11 @@ export function ChatSettingsPanel({
                                 />
                             </div>
                         </div>
+                        {!session.isSpectator&&<>
+                            <div className="menu-item"><ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset}/><div className="menu-label-group"><span className="menu-label">线上走线下动作描写</span><span className="menu-desc">控制TA是否描写动作；你发送【动作正文】不受此开关限制</span></div><div className="menu-right"><Toggle checked={faceActions} onChange={value=>{setFaceActions(value);updateSession({faceToFaceActions:value});}}/></div></div>
+                            {faceActions&&<div className="chat-face-settings"><label className="menu-label">动作字体颜色 <input type="color" value={faceColor||"#909090"} onChange={e=>{setFaceColor(e.target.value);updateSession({faceToFaceActionColor:e.target.value});}}/></label><label className="menu-label">动作字体大小 · {faceSize}%<input type="range" min="70" max="150" step="5" value={faceSize} onChange={e=>{const value=Number(e.target.value);setFaceSize(value);updateSession({faceToFaceActionSize:value});}}/></label><p className="chat-face-to-face-action" style={{color:faceColor||undefined,fontSize:faceSize+"%"}}>他放下手里的杯子，顺手拉开旁边的椅子。</p><button type="button" className="ui-btn ui-btn-outline" onClick={()=>{setFaceColor("");setFaceSize(100);updateSession({faceToFaceActionColor:"",faceToFaceActionSize:100});}}>恢复默认样式</button><label className="menu-label">动作描写提示词<textarea className="ui-input" rows={6} value={facePrompt} onChange={e=>{setFacePrompt(e.target.value);updateSession({faceToFaceActionPrompt:e.target.value});}}/></label><button type="button" className="ui-btn ui-btn-outline" onClick={()=>{setFacePrompt(DEFAULT_FACE_TO_FACE_ACTION_PROMPT);updateSession({faceToFaceActionPrompt:DEFAULT_FACE_TO_FACE_ACTION_PROMPT});}}>恢复默认提示词</button></div>}
+                            {!session.isGroup&&<OfflineMusicIconSetting/>}
+                        </>}
                         {session.isGroup ? (
                         <div className="menu-item">
                             <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset} />
@@ -2164,7 +2184,7 @@ export function ChatSettingsPanel({
                                 spellCheck={false}
                             />
                             <div className="flex gap-2 mt-3 items-center">
-                                <CSSSchemeBar target="chat_session" currentCSS={customCSS} onLoad={setCustomCSS} />
+                                <CSSSchemeBar includeChatBuiltins target="chat_session" currentCSS={customCSS} onLoad={setCustomCSS} />
                                 <button type="button" className="ui-btn ui-btn-outline flex-1" onClick={() => setCustomCSS(CHAT_SESSION_CSS_EXAMPLE)}>示例</button>
                                 <button type="button" className="ui-btn ui-btn-outline flex-1" onClick={() => setCustomCSS("")}>清除</button>
                                 <button type="button" className="ui-btn ui-btn-soft-action flex-1" onClick={() => { updateSession({ customCSS }); window.dispatchEvent(new CustomEvent("chat-session-css-updated", { detail: { sessionId: session.id, css: customCSS } })); setEditingCSS(false); }}>应用</button>
@@ -2175,6 +2195,7 @@ export function ChatSettingsPanel({
                 </div>
             )}
 
+            {showCallArchives && <ChatCallArchivesPage sessionId={session.id} onClose={() => setShowCallArchives(false)} />}
             {/* Sub-page: TA 的电脑 */}
             {showComputer && (
                 <CharacterComputerPage

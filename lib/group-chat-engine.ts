@@ -1,3 +1,5 @@
+import { loadWalletState, getWalletVisibleCurrencies, getWalletCurrencyBalance, formatCurrencyAmount } from "./wallet-storage";
+import { MUSIC_SHARE_FORMAT_INSTRUCTION } from "./music-share-format";
 import { offlineSpeechInstruction } from "./offline-dialogue";
 import { loadChatOfflineSceneState } from "./chat-offline-storage";
 import { activeOfflineContext } from "./chat-offline-context";
@@ -124,6 +126,7 @@ export function annotateGroupHistory(
 
         // For rich-media messages, resolve content from mediaType/mediaData
         // charName = the "other party": for user msgs use recipient or "群聊", for AI msgs use the character's own name
+        if(msg.faceToFaceKind==="action"&&msg.role==="assistant"&&!msg.senderCharacterId)return {...msg,content:faceHistoryText(msg)};
         let content = msg.content;
         if (msg.mediaType) {
             const charName = msg.role === "user"
@@ -132,6 +135,7 @@ export function annotateGroupHistory(
             content = formatRichMediaForHistory(msg, userName, charName, true);
         }
 
+        if (msg.faceToFaceMode) content = "[当时为面对面交流] " + content;
         return {
             ...msg,
             content: `[${senderName}]: ${content}`,
@@ -143,10 +147,25 @@ export function annotateGroupHistory(
  * Parse the LLM output in [角色名]: format into per-character results.
  * Falls back: if no known name prefix found, assigns entire output to the first member.
  */
+import {faceToFaceInstruction,FACE_SCENE_ID,faceHistoryText,splitFaceToFaceText} from "./chat-face-to-face";
+
 export function parseGroupChatResponse(
     text: string,
     nameToId: Map<string, string>,
+    face?: {actions:boolean;streaming?:boolean},
 ): { characterId: string; characterName: string; responseText: string }[] {
+    if (face) {
+        const results: {characterId:string;characterName:string;responseText:string}[] = [];
+        let lastSpeaker = "";
+        for (const segment of splitFaceToFaceText(text,{newFormat:face.actions,streaming:face.streaming})) {
+            if (segment.kind === "action") { if(face.actions) results.push({characterId:FACE_SCENE_ID,characterName:"",responseText:segment.text}); continue; }
+            const prefixes=[...segment.text.matchAll(/^\[([^\]\n]{1,32})\]:/gm)];
+            const speech = !prefixes.length && lastSpeaker ? `[${lastSpeaker}]: ${segment.text}` : segment.text;
+            results.push(...parseGroupChatResponse(speech,nameToId));
+            if(prefixes.length)lastSpeaker=prefixes[prefixes.length-1][1];
+        }
+        return results;
+    }
     const names = [...nameToId.keys()];
     // 通用切分：任何 [名字]: 行都开启新段落——包括被踢成员、冒用的用户名或
     // 幻觉名字。未知名字的段落随后被 nameToId 校验整段丢弃，防止其内容以
@@ -251,7 +270,7 @@ export function buildEditableGroupRoundText(
         .map((result) => {
             const { cleanText } = parseActionTags(result.responseText);
             const cleaned = stripToolTags(cleanText).trim();
-            return cleaned ? `[${result.characterName}]: ${cleaned}` : "";
+            return cleaned ? (result.characterName ? `[${result.characterName}]: ${cleaned}` : cleaned) : "";
         })
         .filter(Boolean)
         .join("\n\n");
@@ -506,6 +525,10 @@ async function buildGroupChatPromptMessages(
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
     });
+    if (!promptProfile && activeAppTags.includes("group_chat")) {
+        llmMessages.push({role:"system",content:MUSIC_SHARE_FORMAT_INSTRUCTION});
+        llmMessages.push({role:"system",content:"红包和转账金额必须标实际ISO币种，不默认人民币；转账必须指明真实收款成员。红包总额至少覆盖份数所需的最小货币单位。各成员实际可用钱包：\\n"+members.map(m=>{const w=loadWalletState(m.character.id);return m.character.name+'：'+getWalletVisibleCurrencies(w).map(c=>c+' '+formatCurrencyAmount(getWalletCurrencyBalance(w,c),c)).join('；');}).join('\\n')});
+    }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({
             role: "system",
@@ -567,6 +590,7 @@ async function buildGroupChatPromptMessages(
     }
     if (callKnowledge) llmMessages.push({ role: "system", content: callKnowledge });
     if (options?.activeCall) llmMessages.push({ role: "system", content: groupCallInstruction(options.activeCall, members.map(m => ({ id:m.character.id, name:m.character.name }))) });
+    if(!isOfflineMode&&!options?.callFormatInstruction&&!promptProfile&&activeAppTags.includes("group_chat")&&!activeAppTags.some(t=>t==="voice"||t==="video")){const face=faceToFaceInstruction(loadChatSessions().find(s=>s.id===session.id)??session);if(face)llmMessages.push({role:"system",content:face});}
     appendEmptyGenerateGuardMessage(llmMessages, config, publicHistory);
 
     return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags };
@@ -871,6 +895,7 @@ export async function generateGroupChatCompletion(
         directorInstruction: options?.directorInstruction,
         activeCall: options?.activeCall,
     });
+    const faceForParse = session.faceToFaceEnabled && !session.isSpectator && !options?.promptProfile && !options?.callFormatInstruction && appTags.includes("group_chat") && !appTags.some(tag => ["offline","voice","video"].includes(tag)) ? {actions:!!session.faceToFaceActions} : undefined;
     // A manually summoned video call may include one temporary camera frame.
     // Only attach it when image recognition is explicitly enabled.
     // Do not save this frame to the group message history.
@@ -976,7 +1001,7 @@ export async function generateGroupChatCompletion(
         // Push text to UI immediately before tool execution (parse per-character for proper avatar/name)
         if (callbacks?.onTextPart) {
             throwIfAborted(options?.signal);
-            const intermediateResults = parseGroupChatResponse(filteredOutput, nameToId);
+            const intermediateResults = parseGroupChatResponse(filteredOutput, nameToId, faceForParse);
             const responseRoundId = createResponseRoundId();
             const editableResponseText = buildEditableGroupRoundText(intermediateResults);
             for (const r of intermediateResults) {
@@ -1139,10 +1164,11 @@ export async function generateGroupChatCompletion(
 
     // Parse final output into per-character results
     throwIfAborted(options?.signal);
-    const parsed = parseGroupChatResponse(finalRawOutput, nameToId);
+    const parsed = parseGroupChatResponse(finalRawOutput, nameToId, faceForParse);
 
     const finalResults: typeof parsed = [];
     for (const r of parsed) {
+        if(r.characterId===FACE_SCENE_ID){finalResults.push(r);continue;}
         const { cleanText, actions } = parseActionTags(r.responseText);
         if (actions.length > 0) {
             throwIfAborted(options?.signal);

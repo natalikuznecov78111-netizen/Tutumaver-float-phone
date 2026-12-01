@@ -1,6 +1,9 @@
+import { contentQuantity, quantityPrompt } from "./content-quantity";
+import {contentPrompt} from './content-prompt-settings';
+import {contentLanguageRule,assertContentLanguage} from './content-language';
 import {loadCharacters} from "./character-storage";
 import {resolveUserIdentity} from "./settings-storage";
-import {activeWorldline, worldlineEnabledForApp} from "./worldline-storage";
+import {activeWorldline, worldlineEnabledForApp, selectRecentPublicWorldEvents} from "./worldline-storage";
 import { twitterThreadReplies } from "./twitter-thread";
 import { getChatImageFromIndexedDB } from "./chat-asset-storage";
 import { translateContentTexts } from "./content-translation";
@@ -12,8 +15,8 @@ import { roleSocialContext } from "./role-social-sources";
 
 export type TwitterWorldComment = { name: string; handle: string; original: string; translated?: string; replyToId?: string };
 export type TwitterWorldPost = { name: string; handle: string; original: string; translated?: string; trend?: string; imageDescription?: string; sensitive?: boolean; comments: TwitterWorldComment[] };
-export type TwitterWorldBatch = { trends: Array<{ label: string; scope: "world" | "region" }>; posts: TwitterWorldPost[] };
-export type TwitterStranger = { name: string; handle: string; original: string; translated?: string };
+export type TwitterWorldBatch = { followups?: Array<{ postId: string; comments: TwitterWorldComment[] }>; trends: Array<{ label: string; scope: "world" | "region" }>; posts: TwitterWorldPost[] };
+export type TwitterStranger = { name: string; handle: string; messages: Array<{original:string;translated?:string}> };
 
 const jsonObject = (raw: string): Record<string, unknown> => {
   const begin = raw.indexOf("{");
@@ -50,64 +53,93 @@ const publicWorld = (state: TwitterState, max = 2200, focus = "") => {
  const tokens=(query.match(/[\p{L}\p{N}_]{2,}/gu)||[]).flatMap(t=>/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(t)?Array.from({length:Math.max(0,t.length-1)},(_,i)=>t.slice(i,i+2)):[t]);
  const score=(s:string)=>tokens.filter(t=>s.normalize('NFKC').toLocaleLowerCase().includes(t)).length;
  const pick=(rows:string[],n:number)=>focus?rows.map(text=>({text,rank:score(text)})).filter(r=>r.rank>=2).sort((a,b)=>b.rank-a.rank).slice(0,n).map(r=>r.text):rows.slice(0,n);
- const now=Date.now(),events=enabled?world.events.filter(e=>e.visibility==='public'&&Date.parse(e.occurredAt)<=now&&now-Date.parse(e.endsAt||e.occurredAt)<14*86400000).sort((a,b)=>b.occurredAt.localeCompare(a.occurredAt)).map(e=>`${e.occurredAt} ${e.title}：${e.detail}`):[];
+ const now=Date.now(),events=enabled?selectRecentPublicWorldEvents(world.events,now,8).map(e=>`${e.occurredAt} ${e.title}：${e.detail}`):[];
  const latest=enabled?(world.progressHistory.at(-1)?.text||world.currentState):'';
  const basics=[state.publicWorldContext,twitterWorldBookText(state,false,12000),...(enabled?world.archive.flatMap(g=>g.entries.map(e=>`${e.title} ${e.content}`)):[])].filter(Boolean);
  return [pick(latest?[`最新进展：${latest}`]:[],1).join('\n').slice(0,Math.floor(max*.28)),pick(events,focus?2:3).map(t=>t.slice(0,250)).join('\n').slice(0,Math.floor(max*.30)),pick(basics,focus?2:3).map(t=>t.slice(0,Math.floor(max*.14))).join('\n').slice(0,Math.floor(max*.42))].filter(Boolean).join('\n').slice(0,max);
 };
 
-export async function generateTwitterWorldBatch(state: TwitterState, hint: string, desiredPosts = 5, sensitive = false, linkedCharacterIds: string[] = []): Promise<TwitterWorldBatch> {
+export async function generateTwitterWorldBatch(state: TwitterState, hint: string, desiredPosts = 5, sensitive = false, linkedCharacterIds: string[] = [], followupPosts: TwitterPost[] = [], mixedSensitiveCount = 0, openMax = false): Promise<TwitterWorldBatch> {
   const context = publicWorld(state, 2300);
   const region = state.regionName.trim().slice(0, 70);
   const existing = state.trends.slice(-8).map(t => t.label).join("、");
   const locales = state.audienceLocales?.length ? state.audienceLocales.join("、") : "中文";
   const linkedSources = linkedCharacterIds.slice(0, 3).map(id => {const c=loadCharacters().find(c=>c.id===id),u=id==="user"?resolveUserIdentity(undefined,"twitter"):null;return [c?`关联角色${c.name}的人设（仅理解其公开形象，秘密不属于网友知识）：${c.persona.slice(0,1000)}`:u?`关联user公开形象：${u.name} ${u.bio||""}`:"",roleSocialContext(id, state.socialSourcesByCharacter[id])].filter(Boolean).join("；");}).filter(Boolean).join("；").slice(0, 2000);
   const recentSubjects = state.posts.filter(post=>!post.replyToId&&!post.authorId.startsWith("user")).slice(-24).map(post=>post.original.slice(0,100)).join("；");
-  const topicRule = sensitive ? `本批内容采用用户单独开启的话题设定：${state.sensitiveTopics.description.slice(0, 1400)}。这一话题所选世界书：${twitterWorldBookText(state, true, 1900) || "无"}。每条帖子都需提供 imageDescription，作为点开遮罩后的文字图片内容。` : "";
-  const request = `帖子可以发生在今天、昨天或前天；不要把后来才发生的事件写进更早的帖子，评论时间由应用按发帖后到刷新时分配。你为一个纯虚构的 X 世界生成生活化动态和虚构趋势。只采用以下明确公开的背景：${context || "普通现代城市的虚构日常"}。${linkedSources ? `仅在本次关联社群中可参考：${linkedSources}。日历属于私人参考，路人只可谈已公开的活动和 WVS 内容；不要把私事写成路人消息。` : ""}${topicRule}用户偏好或搜索目标：${hint.slice(0, 450) || "生活、校园、情感、游戏、都市传闻、艺人日常，内容混合"}。选题自然混合网友自己的生活、求助、兴趣和娱乐讨论，公开进展只作为部分话题；涉及旧事时沿用最新状态。最近已出现的话题供避重：${recentSubjects || "无"}。账号语言地区从${locales}中尽量均衡选用，如果六个地区全选则均匀分配。现有趋势：${existing || "无"}。趋势名称必须用中文；不要虚构实时现实新闻、外链或联系方式；除用户明确关联的角色外，不写现实艺人的实际行程；不要凭空确立影响世界观的大事件，不要透露私下关系、角色小号身份。输出 2 至 3 个趋势以及恰好 ${desiredPosts} 条不同虚构路人账号的帖子，每条附 5 至 10 条短评论；搜索或指定话题时每条必须相关。original 是作者使用的语言；外语需准确附简体中文译文；#标签始终沿用原文不翻译。如路人想发照片，用 imageDescription 写出照片画面供文字图片卡片显示；不发图则留空，禁止直接请求生图。JSON: {"trends":[{"label":"中文趋势","scope":"world"}],"posts":[{"name":"昵称","handle":"英文账号","original":"帖子","translated":"中文译文","trend":"趋势名称或空字符串","imageDescription":"可留空的图片描述","comments":[{"name":"昵称","handle":"英文账号","original":"评论","translated":"中文译文"}]}]}。`;
-  const row = await ask(request);
+  const commentRange = contentQuantity('xInitial');
+  const topicRule = sensitive || mixedSensitiveCount ? `本批内容采用用户单独开启的话题设定：${state.sensitiveTopics.description.slice(0, 1400)}。这一话题所选世界书：${twitterWorldBookText(state, true, 1900) || "无"}。${mixedSensitiveCount ? `恰好 ${mixedSensitiveCount} 条使用此设定，填写 sensitive:true，其余填写 false 且不得混入这个设定。` : '本批使用此设定。'}采用此设定的帖子都需提供 imageDescription。` : "";
+  const request = `帖子可以发生在今天、昨天或前天；不要把后来才发生的事件写进更早的帖子，评论时间由应用按发帖后到刷新时分配。你为一个纯虚构的 X 世界生成生活化动态和虚构趋势。只采用以下明确公开的背景：${context || "普通现代城市的虚构日常"}。${linkedSources ? `仅在本次关联社群中可参考：${linkedSources}。日历属于私人参考，路人只可谈已公开的活动和 WVS 内容；不要把私事写成路人消息。` : ""}${topicRule}用户偏好或搜索目标：${hint.slice(0, 450) || "生活、校园、情感、游戏、都市传闻、艺人日常，内容混合"}。选题自然混合网友自己的生活、求助、兴趣和娱乐讨论，公开进展只作为部分话题；涉及旧事时沿用最新状态。最近已出现的话题供避重：${recentSubjects || "无"}。现有趋势：${existing || "无"}。趋势名称必须用中文；不要虚构实时现实新闻、外链或联系方式；除用户明确关联的角色外，不写现实艺人的实际行程；不要凭空确立影响世界观的大事件，不要透露私下关系、角色小号身份。输出 2 至 3 个趋势以及${openMax ? '至少' : '恰好'} ${desiredPosts} 条不同虚构路人账号的帖子，每条附 ${quantityPrompt(commentRange)} 条短评论，各帖数量自然浮动；搜索或指定话题时每条必须相关。original 是作者使用的语言；外语需准确附简体中文译文；#标签始终沿用原文不翻译。如路人想发照片，用 imageDescription 写出照片画面供文字图片卡片显示；不发图则留空，禁止直接请求生图。JSON: {"trends":[{"label":"中文趋势","scope":"world"}],"posts":[{"name":"昵称","handle":"英文账号","original":"帖子","translated":"中文译文","trend":"趋势名称或空字符串","imageDescription":"可留空的图片描述","comments":[{"name":"昵称","handle":"英文账号","original":"评论","translated":"中文译文"}]}]}。`;
+  const oldPosts = followupPosts.map(post => ({
+    id: post.id, text: post.original,
+    comments: state.posts.filter(item => item.replyToId === post.id).slice(-4).map(item => item.original),
+  }));
+  const followupRule = oldPosts.length
+    ? `可以顺带给近期仍值得讨论的旧帖续评，每帖最多两条，冷帖可跳过。只能使用下列旧帖的准确 id。将结果放进同一个 JSON 的 followups 数组：[{"postId":"旧帖id","comments":[{"name":"","handle":"","original":"","translated":""}]}]。旧帖和现有评论：${JSON.stringify(oldPosts)}。`
+    : '';
+  const row = await ask(request + followupRule + contentPrompt('twitter.world') + contentLanguageRule('twitter'));
   const proposedTrends = Array.isArray(row.trends) ? row.trends.slice(0, 4).flatMap(item => {
     const trend = item && typeof item === "object" ? item as Record<string, unknown> : {};
     const label = asText(trend.label, 64);
     return label ? [{ label, scope: trend.scope === "region" && region ? "region" as const : "world" as const }] : [];
   }) : [];
-  const posts = Array.isArray(row.posts) ? row.posts.slice(0, Math.max(1, desiredPosts)).flatMap(item => {
+  let remainingSensitive = mixedSensitiveCount;
+  const posts = Array.isArray(row.posts) ? row.posts.slice(0, openMax ? undefined : Math.max(1, desiredPosts)).flatMap(item => {
     if (!item || typeof item !== "object") return [];
     const post = item as Record<string, unknown>;
     const original = asText(post.original, 850);
-    return original ? [{ name: asText(post.name, 40) || "路人", handle: asText(post.handle, 35), original, translated: asText(post.translated, 850), trend: asText(post.trend, 64), imageDescription: asText(post.imageDescription, 350) || (sensitive ? original.slice(0, 350) : ""), sensitive, comments: commentsFrom(post.comments) }] : [];
+    if (!original || (!sensitive && post.sensitive === true && remainingSensitive === 0)) return [];
+    try { assertContentLanguage([original], 'twitter'); } catch { return []; }
+    const isSensitive = sensitive || (remainingSensitive > 0 && post.sensitive === true);
+    if (original && isSensitive && !sensitive) remainingSensitive--;
+    return original ? [{ name: asText(post.name, 40) || "路人", handle: asText(post.handle, 35), original, translated: asText(post.translated, 850), trend: asText(post.trend, 64), imageDescription: asText(post.imageDescription, 350) || (isSensitive ? original.slice(0, 350) : ""), sensitive: isSensitive, comments: commentsFrom(post.comments).slice(0, commentRange.max ?? undefined) }] : [];
   }) : [];
   if (!posts.length) throw new Error("这次没有生成有效帖子，请重试。");
   const trends = proposedTrends.filter(t => posts.some(p => p.trend === t.label));
-  return { trends, posts };
+  for (const post of posts) post.comments = post.comments.filter(comment => {
+    try { assertContentLanguage([comment.original], 'twitter'); return true; } catch { return false; }
+  });
+  const allowed = new Set(oldPosts.map(post => post.id));
+  const followups = (Array.isArray(row.followups) ? row.followups : []).flatMap(item => {
+    if (!item || typeof item !== 'object') return [];
+    const entry = item as Record<string, unknown>;
+    const postId = asText(entry.postId, 160);
+    if (!allowed.delete(postId)) return [];
+    const comments = commentsFrom(entry.comments).slice(0, 2).map(comment => ({ ...comment, replyToId: undefined }));
+    return [{ postId, comments }];
+  });
+  return { trends, posts, followups };
 }
 
 export async function generateTwitterTrends(state: TwitterState): Promise<string[]> {
-  const row = await ask(`按纯虚构世界的公开背景生成恰好五条中文热门话题标题。背景：${publicWorld(state, 1600) || "现代虚构世界的日常"}。不区分世界或地区。可以部分或全部与背景事件无关，不必每条映射世界线。可涉及生活、娱乐、校园、游戏、情感、都市传闻；标题用中文，不必翻译贴文中的标签。禁止假称掌握现实实时新闻、私密关系、人物副账号身份。只输出 JSON：{"trends":["话题一","话题二","话题三","话题四","话题五"]}。`);
-  const labels = Array.isArray(row.trends) ? row.trends.map(item => asText(typeof item === "object" && item !== null ? (item as Record<string, unknown>).label : item, 64)).filter(Boolean).slice(0, 5) : [];
-  if (new Set(labels).size !== 5 || labels.some(label => !/[\u3400-\u9fff]/.test(label))) throw new Error("这次没有生成五条不同的中文热门话题，请重试。");
-  return labels;
+  const range=contentQuantity("xTrends");
+  const row = await ask((`按纯虚构世界的公开背景生成 ${quantityPrompt(range)} 条中文热门话题标题。背景：${publicWorld(state, 1600) || "现代虚构世界的日常"}。不区分世界或地区。可以部分或全部与背景事件无关，不必每条映射世界线。可涉及生活、娱乐、校园、游戏、情感、都市传闻；标题用中文，不必翻译贴文中的标签。禁止假称掌握现实实时新闻、私密关系、人物副账号身份。只输出 JSON：{"trends":["话题一","话题二","话题三","话题四","话题五"]}。`) + contentPrompt('twitter.trends'));
+  const labels = Array.isArray(row.trends) ? row.trends.map(item => asText(typeof item === "object" && item !== null ? (item as Record<string, unknown>).label : item, 64)).filter(label=>/[\u3400-\u9fff]/.test(label)) : [];
+  const valid=[...new Set(labels)].slice(0,range.max??undefined);
+  if (!valid.length) throw new Error("这次没有生成有效热门话题。");
+  return valid;
 }
 
 export async function generateTwitterStrangerDms(state: TwitterState, userAccountId = "user"): Promise<TwitterStranger[]> {
+  const range = contentQuantity('xDm');
   const profile = userAccountId === "user" ? state.profile : state.accounts[userAccountId] || state.profile;
   const visible = state.posts.filter(p => p.authorId === userAccountId && profile.visibility !== "protected" && (!p.replyToId || state.posts.some(parent => parent.id === p.replyToId))).slice(-12).map(p => p.original.slice(0, 170)).join("；");
-  const row = await ask(`生成 2 至 4 位互不相同的虚构陌生人在 X 上给用户发来的第一条私信。只能根据以下公开信息，不得引用私信、隐私设定、未公开感情关系或大小号归属。公开主页：${profile.name.slice(0, 60)}；${profile.bio.slice(0, 350)}。网友对该账号的称呼：${twitterPublicAddress(state, userAccountId).slice(0, 60)}；不能凭空使用真实姓名。公开动态或互动：${visible.slice(0, 1000) || "暂无"}。世界公开背景：${publicWorld(state, 550, `${profile.name} ${profile.bio} ${visible}`)}。内容要各不相同，自然简短，不含真实新闻、外链、联系方式。外语需附准确中文译文，原文中文时译文相同。只输出 JSON：{"messages":[{"name":"虚构昵称","handle":"账号名","original":"原文","translated":"中文译文"}]}。`);
-  const messages = Array.isArray(row.messages) ? row.messages.slice(0, 4).flatMap(item => {
+  const row = await ask((`生成 ${quantityPrompt(range)} 位互不相同的虚构陌生人在 X 上给用户发来的开场私信，每人可发 1 至 5 条。只能根据以下公开信息，不得引用私信、隐私设定、未公开感情关系或大小号归属。公开主页：${profile.name.slice(0, 60)}；${profile.bio.slice(0, 350)}。网友对该账号的称呼：${twitterPublicAddress(state, userAccountId).slice(0, 60)}；不能凭空使用真实姓名。公开动态或互动：${visible.slice(0, 1000) || "暂无"}。世界公开背景：${publicWorld(state, 550, `${profile.name} ${profile.bio} ${visible}`)}。内容要各不相同，自然简短，不含真实新闻、外链、联系方式。外语需附准确中文译文，原文中文时译文相同。只输出 JSON：{"messages":[{"name":"虚构昵称","handle":"账号名","messages":[{"original":"原文","translated":"中文译文"}]}]}。`) + contentPrompt('twitter.strangers') + contentLanguageRule('twitter'));
+  const messages = Array.isArray(row.messages) ? row.messages.slice(0, range.max ?? undefined).flatMap(item => {
     if (!item || typeof item !== "object") return [];
     const row = item as Record<string, unknown>;
-    const original = asText(row.original, 300);
-    return original ? [{ name: asText(row.name, 45) || "陌生人", handle: asText(row.handle, 40), original, translated: asText(row.translated, 300) }] : [];
+    const messages = commentsFrom(Array.isArray(row.messages) ? row.messages : [row]).slice(0, 5).map(({original,translated})=>({original,translated}));
+    return messages.length ? [{name:asText(row.name,45)||"陌生人",handle:asText(row.handle,40),messages}] : [];
   }) : [];
   if (!messages.length) throw new Error("这次没有生成有效私信，请重试。");
-  return messages;
+  assertContentLanguage(messages.flatMap(sender=>sender.messages.map(m=>m.original)),'twitter');return messages;
 }
 
 export async function generateTwitterStrangerReply(state: TwitterState, accountName: string, messages: Array<{ role: "user" | "character"; original: string }>, userAccountId = "user"): Promise<{ original: string; translated?: string }> {
   const history = messages.slice(-14).map(message => `${message.role === "user" ? twitterPublicAddress(state, userAccountId) : accountName}：${message.original.slice(0, 350)}`).join("\n");
-  const row = await ask(`你是虚构社交平台上的普通账号“${accountName.slice(0, 60)}”，正与用户私信。公开世界背景：${publicWorld(state, 650, history)}。只依据本对话，不知道用户的隐私、小号身份或私人关系。自然回复最近一条消息。原文非中文时给准确中文译文。对话：\n${history}\n只输出 JSON：{"original":"回复原文","translated":"中文译文"}。`);
+  const row = await ask((`你是虚构社交平台上的普通账号“${accountName.slice(0, 60)}”，正与用户私信。公开世界背景：${publicWorld(state, 650, history)}。只依据本对话，不知道用户的隐私、小号身份或私人关系。自然回复最近一条消息。原文非中文时给准确中文译文。对话：\n${history}\n只输出 JSON：{"original":"回复原文","translated":"中文译文"}。`) + contentPrompt('twitter.strangers') + contentLanguageRule('twitter'));
   const original = asText(row.original, 500);
   if (!original) throw new Error("这次没有收到有效回复，请重试。");
+  assertContentLanguage([original],'twitter');
   return { original, translated: asText(row.translated, 500) };
 }
 
@@ -132,11 +164,12 @@ export async function generateTwitterComments(state: TwitterState, post: Twitter
       if (url) images.push({postId:item.id,url});
     }
   }
-  const request = `请给以下虚构社交平台帖子生成 5 至 10 条新的自然路人评论。帖子作者：${publicAuthor}。帖子内容：“${post.original.slice(0, 800)}”。既有评论：“${previous.slice(-15).join("；").slice(0, 1300)}”。世界公开背景：${publicWorld(state, 1000, `${post.original} ${post.translated||""} ${JSON.stringify(twitterThreadReplies(state.posts,post.id))}`)}。禁止真实时事与现实新闻、外链、曝光私密关系。${clueRule || "不要凭后台信息猜出其他账号的隐藏归属。"}${recentPublicPosts ? `此账号以前公开发过的内容：“${recentPublicPosts}”。此前网友公开讨论：“${priorDiscussion || "暂无"}”。只能在本帖确实提供新证据时谨慎推进猜测。` : ""}不要复述既有评论或已被删除的评论，不要求每批评论都有身份猜测。原文可用自然的交流语言，外语另给中文译文。只输出 JSON：{"comments":[{"name":"虚构昵称","handle":"英文账号","original":"评论原文","translated":"中文译文"}]}。`;
-  const row = await ask(request + `\n整帖已有内容（按实际回复关系排列，isAuthor 是作者追评）：${JSON.stringify(discussion)}。主帖图片描述：${post.imageDescription || "无"}。${post.media ? `附件为${post.media.kind === "gif" ? "GIF" : "实况"}，${post.media.duration.toFixed(1)}秒，附图是按左到右、上到下排列的时间顺序抽帧，只能依据实际可见画面，不推测声音。` : ""}阅读主帖、全部追评和已有讨论后再生成；主帖下可谈原主题也可谈追评，追评下只针对对应追评。不要装作作者尚未更新已经发布的内容，不得编造尚未发布的下一次测评。允许问下一道是什么。参考附图但图片中不可确认的细节不要编造。每条返回 replyToId，只能填主帖ID ${post.id} 或以上已有评论ID；回复位置要自然混合。不可替用户发言。`, images);
-  const comments = commentsFrom(row.comments);
+  const range=contentQuantity("xMore");
+  const request = `请给以下虚构社交平台帖子生成 ${quantityPrompt(range)} 条新的自然路人评论。帖子作者：${publicAuthor}。帖子内容：“${post.original.slice(0, 800)}”。既有评论：“${previous.slice(-15).join("；").slice(0, 1300)}”。世界公开背景：${publicWorld(state, 1000, `${post.original} ${post.translated||""} ${JSON.stringify(twitterThreadReplies(state.posts,post.id))}`)}。禁止真实时事与现实新闻、外链、曝光私密关系。${clueRule || "不要凭后台信息猜出其他账号的隐藏归属。"}${recentPublicPosts ? `此账号以前公开发过的内容：“${recentPublicPosts}”。此前网友公开讨论：“${priorDiscussion || "暂无"}”。只能在本帖确实提供新证据时谨慎推进猜测。` : ""}不要复述既有评论或已被删除的评论，不要求每批评论都有身份猜测。原文可用自然的交流语言，外语另给中文译文。只输出 JSON：{"comments":[{"name":"虚构昵称","handle":"英文账号","original":"评论原文","translated":"中文译文"}]}。`;
+  const row = await ask((request + `\n整帖已有内容（按实际回复关系排列，isAuthor 是作者追评）：${JSON.stringify(discussion)}。主帖图片描述：${post.imageDescription || "无"}。${post.media ? `附件为${post.media.kind === "gif" ? "GIF" : "实况"}，${post.media.duration.toFixed(1)}秒，附图是按左到右、上到下排列的时间顺序抽帧，只能依据实际可见画面，不推测声音。` : ""}阅读主帖、全部追评和已有讨论后再生成；主帖下可谈原主题也可谈追评，追评下只针对对应追评。不要装作作者尚未更新已经发布的内容，不得编造尚未发布的下一次测评。允许问下一道是什么。参考附图但图片中不可确认的细节不要编造。每条返回 replyToId，只能填主帖ID ${post.id} 或以上已有评论ID；回复位置要自然混合。不可替用户发言。`) + contentPrompt('twitter.comments') + contentLanguageRule('twitter'), images);
+  const comments = commentsFrom(row.comments).slice(0,range.max??undefined);
   if (!comments.length) throw new Error("本次没有生成评论，请重试。");
-  return comments;
+  assertContentLanguage(comments.map(c=>c.original),'twitter');return comments;
 }
 
 /** 社群内专属角色只读取本平台人设，不拥有小手机的私密跨 APP 记忆。 */
@@ -149,8 +182,9 @@ export async function generateTwitterCommunityText(state: TwitterState, characte
 
 export async function generateTwitterDelayedReply(state: TwitterState, target: TwitterPost, comment: TwitterPost, author: string): Promise<{ original: string; translated?: string } | null> {
   const publicAuthor = target.authorId.startsWith("user") ? twitterPublicAddress(state, target.authorId) : author;
-  const row = await ask(`在虚构社交平台里，账号「${publicAuthor}」发了帖子「${target.original.slice(0, 500)}」，用户留言「${comment.original.slice(0, 400)}」。根据内容与时机决定：作者或该帖下路人是否自然回复这条用户评论；不是每条留言都应收到回应。只使用公开信息，不知道用户或角色副账号的隐藏身份。如果无人回复输出 {"reply":false}；如有回复输出 {"reply":true,"name":"回复者昵称","handle":"账号名","original":"回复原文","translated":"中文译文"}。`);
+  const row = await ask((`在虚构社交平台里，账号「${publicAuthor}」发了帖子「${target.original.slice(0, 500)}」，用户留言「${comment.original.slice(0, 400)}」。根据内容与时机决定：作者或该帖下路人是否自然回复这条用户评论；不是每条留言都应收到回应。只使用公开信息，不知道用户或角色副账号的隐藏身份。如果无人回复输出 {"reply":false}；如有回复输出 {"reply":true,"name":"回复者昵称","handle":"账号名","original":"回复原文","translated":"中文译文"}。`) + contentPrompt('twitter.comments') + contentLanguageRule('twitter'));
   if (row.reply !== true) return null;
   const original = asText(row.original, 320);
+  assertContentLanguage([original],'twitter');
   return original ? { original, translated: asText(row.translated, 320) } : null;
 }
