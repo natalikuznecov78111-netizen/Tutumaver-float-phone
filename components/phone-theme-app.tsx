@@ -1,4 +1,6 @@
 "use client";
+import { PhoneLockSettings } from "@/components/chat/phone-lock-settings";
+import {glassMaterialFill} from "@/lib/glass-material";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -6,9 +8,11 @@ import {
   AppWindow,
   Bookmark,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Download,
   LayoutGrid,
+  LockKeyhole,
   PaintBucket,
   Plus,
   RotateCcw,
@@ -21,7 +25,7 @@ import {
 } from "lucide-react";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import { GlassIcon } from "@/components/ui/glass-icon";
-import { normalizeThemeProfile, resolveActiveIconSkins, DEFAULT_THEME_PROFILE, type ThemeProfile } from "@/lib/theme-types";
+import { normalizeThemeProfile, resolveActiveIconSkins, resolveThemeAppearance, captureThemeAppearance, DEFAULT_THEME_PROFILE, type ThemeProfile } from "@/lib/theme-types";
 import type { DesktopIconId, IconId } from "@/lib/desktop-config";
 import { DOCK_DEFAULT, PAGE_1_DEFAULT, PAGE_2_DEFAULT, PAGE_3_DEFAULT, ICONS } from "@/lib/desktop-config";
 import type { DesktopFolderMap, DesktopIconLayout } from "@/lib/desktop-layout-storage";
@@ -81,7 +85,8 @@ type ThemeSection =
   | "widgets"
   | "case"
   | "text"
-  | "css";
+  | "css"
+  | "lock";
 
 type ThemeMenuItemSection = Exclude<ThemeSection, "menu"> | "presets" | "transfer" | "reset";
 type WallpaperSliderField = "wallpaperOpacity" | "wallpaperBlur" | "wallpaperScale" | "wallpaperX" | "wallpaperY";
@@ -188,18 +193,73 @@ const SECTION_TITLES: Record<Exclude<ThemeSection, "menu">, string> = {
   case: "\u624B\u673A\u58F3",
   text: "\u6587\u5B57",
   css: "CSS \u53D8\u91CF",
+  lock: "手机锁屏",
 };
 
-const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "css"]);
+const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "css", "lock"]);
 
 function isThemeSection(value: string): value is ThemeSection {
   return THEME_SECTIONS.has(value);
 }
 
+function ThemeGlassPreview({draft,night}:{draft:ThemeProfile;night:boolean}){
+ const previewRef=useRef<HTMLDivElement>(null);
+ useEffect(()=>{
+  const root=previewRef.current;if(!root)return;
+  const update=()=>{
+   const box=root.getBoundingClientRect();if(!box.width||!root.offsetWidth)return;
+   const scale=box.width/root.offsetWidth;
+   root.querySelectorAll<HTMLElement>(".theme-glass-sampled-wall").forEach(layer=>{
+    const surface=layer.parentElement!.getBoundingClientRect();
+    Object.assign(layer.style,{width:`${root.offsetWidth}px`,height:`${root.offsetHeight}px`,left:`${(box.left-surface.left)/scale}px`,top:`${(box.top-surface.top)/scale}px`});
+   });
+  };
+  update();const observer=new ResizeObserver(update);observer.observe(root);
+  root.querySelectorAll(".theme-glass-surface").forEach(surface=>observer.observe(surface));
+  return()=>observer.disconnect();
+ },[]);
+ const [url,setUrl]=useState<string|null>(null);
+ useEffect(()=>{let alive=true;setUrl(null);const id=draft.wallpaperAssetId;if(id)void getThemeAssetMap([id]).then(map=>{if(alive)setUrl(map[id]||null)}).catch(()=>{});return()=>{alive=false}},[draft.wallpaperAssetId]);
+ const vars:Record<string,string>={
+  "--theme-preview-wall-blur":`${draft.wallpaperBlur||0}px`,"--widget-glass-tint":"20%","--widget-glass-blur":"22px","--widget-glass-saturation":"160%","--widget-glass-highlight":".25","--widget-glass-edge":"1px",
+  "--c-home-card":night?"rgba(24,26,32,.75)":"rgba(255,255,255,.01)",
+  "--c-home-text":night?"rgba(255,255,255,.92)":"rgba(0,0,0,.65)",
+  "--c-home-border":night?"rgba(255,255,255,.12)":"rgba(0,0,0,.06)",
+  "--c-home-pink":"rgba(255,160,175,.5)","--c-desktop-icon":"#ffffff",
+  "--desktop-shadow-strength":draft.cssOverrides["--desktop-global-shadow"]||(draft.enableGlobalShadows?".5":"0")
+ };
+ const clarityRaw=parseFloat(draft.cssOverrides["--widget-glass-clarity"]||"0");
+ const clarity=Number.isFinite(clarityRaw)?Math.max(0,Math.min(1,clarityRaw/100)):0;
+ if(clarity>0){
+  vars["--widget-glass-haze-start"]=String((.10*(1-.85*clarity)).toFixed(3));
+  vars["--widget-glass-haze-end"]=String((.04*(1-.85*clarity)).toFixed(3));
+ }
+ const mask=Number((1-(draft.wallpaperOpacity??1)).toFixed(3));
+ const previewWallpaper:CSSProperties={...(url?{backgroundColor:"#ffffff",
+  backgroundImage:`linear-gradient(rgba(255,255,255,${mask}),rgba(255,255,255,${mask})),url("${url}")`,
+  backgroundPosition:`${draft.wallpaperX??50}% ${draft.wallpaperY??50}%`,
+  backgroundSize:draft.wallpaperScale!==100?`${draft.wallpaperScale??100}%`:"cover",
+  filter:draft.wallpaperBlur?`blur(${draft.wallpaperBlur}px)`:undefined,
+  inset:draft.wallpaperBlur?`${-2*draft.wallpaperBlur}px`:undefined
+ }:{backgroundImage:"radial-gradient(circle at 15% 20%,#f5ae81 0 12%,transparent 40%),radial-gradient(circle at 80% 15%,#8e72bd 0 16%,transparent 44%),repeating-linear-gradient(125deg,#429ba5 0 18px,#a8d6be 18px 36px,#e9bf9a 36px 54px)"})};
+ vars["--widget-glass-fill"]=glassMaterialFill(draft.cssOverrides,night)||"color-mix(in srgb,var(--c-home-card) var(--widget-glass-tint,20%),transparent)";
+ for(const key of ["--widget-glass-tint","--widget-glass-blur","--widget-glass-saturation","--widget-glass-highlight","--widget-glass-edge","--c-home-card","--c-home-text","--c-home-pink","--c-home-border","--c-desktop-icon","--desktop-shadow-strength"])if(draft.cssOverrides[key])vars[key]=draft.cssOverrides[key];
+ const sampleWall=<span aria-hidden="true" className="theme-glass-sampled-wall" style={previewWallpaper}/>;
+ return <div ref={previewRef} className="theme-glass-preview" style={vars as CSSProperties}>
+   <div className="theme-glass-preview-wall" style={previewWallpaper}/>
+   <div className="theme-glass-preview-row">
+    <div className="widget-glass"><div className="theme-glass-sample-card theme-glass-surface"><span className="theme-glass-sample-cover"><svg viewBox="0 0 32 32" width="24" height="24" fill="currentColor"><path d="M11 8.5 25 5v15.5a4.5 4.5 0 1 1-2.5-3.6V11l-9 2.25V24a4.5 4.5 0 1 1-2.5-3.6Z"/></svg></span><span><strong>小组件</strong><small>玻璃材质</small><i/></span>{sampleWall}</div></div>
+    <div className="theme-glass-sample-icon"><div className="icon-glyph-box theme-glass-surface"><AppWindow size={22}/>{sampleWall}</div><small>图标</small></div>
+    <div className="theme-glass-sample-icon"><div className="icon-glyph-box theme-glass-sample-folder theme-glass-surface">{[0,1,2,3].map(i=><i className="folder-mini" key={i}/>)}{sampleWall}</div><small>文件夹</small></div>
+   </div>
+   <div className="dock theme-glass-sample-dock theme-glass-surface">{[0,1,2,3].map(i=><span className="icon-glyph-box" key={i}><span className="theme-glass-sample-dot"/></span>)}{sampleWall}</div>
+   {!url&&<small className="theme-glass-preview-note">{draft.wallpaperAssetId?"壁纸读取中或暂不可用，当前使用示意背景":"未设置壁纸，当前使用示意背景"}</small>}
+ </div>;
+}
 export function PhoneThemeApp({
-  draft,
-  onDraftChange,
-  onApply,
+  draft: rootDraft,
+  onDraftChange: onRootDraftChange,
+  onApply: onRootApply,
   onClose,
   onNotice,
   widgets,
@@ -209,6 +269,22 @@ export function PhoneThemeApp({
   iconSkins,
   wallpaperStyle,
 }: PhoneThemeAppProps) {
+  const [editingNight, setEditingNight] = useState(false);
+  const draft = useMemo(() => resolveThemeAppearance(rootDraft, editingNight), [rootDraft, editingNight]);
+  const mergeEdit = useCallback((next: ThemeProfile): ThemeProfile => {
+    if (!editingNight) return next;
+    const cssOverrides = {...rootDraft.cssOverrides};
+    for (const key of ["--phone-appearance","--status-bar-top","--status-island-visibility","--desktop-app-icon-scale"]) {
+      if (next.cssOverrides[key] === undefined) delete cssOverrides[key];
+      else cssOverrides[key] = next.cssOverrides[key];
+    }
+    return {...rootDraft, nightAppearance: captureThemeAppearance(next), cssOverrides,
+      wallpaperLibrary: next.wallpaperLibrary, desktopGrid: next.desktopGrid,
+      hideTopBar: next.hideTopBar, statusBarDropPx: next.statusBarDropPx,
+      showDesktopRecents: next.showDesktopRecents, desktopHomeBarLift: next.desktopHomeBarLift};
+  }, [rootDraft, editingNight]);
+  const onDraftChange = useCallback((next: ThemeProfile) => onRootDraftChange(mergeEdit(next)), [onRootDraftChange, mergeEdit]);
+  const onApply = useCallback((next: ThemeProfile) => onRootApply(mergeEdit(next)), [onRootApply, mergeEdit]);
   const [section, setSection] = useState<ThemeSection>(() => {
     if (typeof window !== "undefined") {
       const pending = sessionStorage.getItem("mascot-theme-section");
@@ -252,7 +328,7 @@ export function PhoneThemeApp({
   const handleSaveThemePreset = useCallback(() => {
     try {
       const saved = saveThemePreset(presetName, {
-        themeProfile: draft,
+        themeProfile: rootDraft,
         iconLayout: pageIcons,
         widgets,
       });
@@ -262,13 +338,15 @@ export function PhoneThemeApp({
     } catch (error) {
       onNotice(error instanceof Error ? error.message : "主题预设保存失败");
     }
-  }, [draft, onNotice, pageIcons, presetName, widgets]);
+  }, [rootDraft, onNotice, pageIcons, presetName, widgets]);
 
   const handleApplyThemePreset = useCallback(async (preset: ThemePreset) => {
     setPresetBusyId(preset.id);
     try {
       const nextThemeProfile = normalizeThemeProfile({
         ...preset.themeProfile,
+        nightAppearance: preset.themeProfile.nightAppearance ?? rootDraft.nightAppearance,
+        cssOverrides: {...preset.themeProfile.cssOverrides, "--phone-appearance": rootDraft.cssOverrides["--phone-appearance"] || "day"},
         // 壁纸库是用户的公共素材库，不应因为切换预设而丢掉其他已上传壁纸。
         wallpaperLibrary: Array.from(new Set([
           ...draft.wallpaperLibrary,
@@ -282,8 +360,8 @@ export function PhoneThemeApp({
         folders: preset.folders,
         themeProfile: nextThemeProfile,
       });
-      await onApply(nextThemeProfile);
-      onDraftChange(nextThemeProfile);
+      await onRootApply(nextThemeProfile);
+      onRootDraftChange(nextThemeProfile);
       setShowThemePresets(false);
       onNotice(`已切换到主题预设「${preset.name}」`);
     } catch (error) {
@@ -292,7 +370,7 @@ export function PhoneThemeApp({
     } finally {
       setPresetBusyId(null);
     }
-  }, [draft.wallpaperLibrary, onApply, onDesktopThemeChange, onDraftChange, onNotice]);
+  }, [draft.wallpaperLibrary, rootDraft, onRootApply, onDesktopThemeChange, onRootDraftChange, onNotice]);
 
   const handleDeleteThemePreset = useCallback(() => {
     if (!presetPendingDelete) return;
@@ -306,7 +384,7 @@ export function PhoneThemeApp({
     setThemeTransferBusy(true);
     try {
       const result = await createThemePackageBlob({
-        themeProfile: draft,
+        themeProfile: rootDraft,
         iconLayout: pageIcons,
         widgets
       });
@@ -320,7 +398,7 @@ export function PhoneThemeApp({
     } finally {
       setThemeTransferBusy(false);
     }
-  }, [draft, onNotice, pageIcons, widgets]);
+  }, [rootDraft, onNotice, pageIcons, widgets]);
 
   const handleImportFileChange = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -333,8 +411,8 @@ export function PhoneThemeApp({
     try {
       const result = await installThemePackageFile(file);
       onDesktopThemeChange({ widgets: result.widgets, iconLayout: result.iconLayout, dock: result.dock, folders: result.folders, themeProfile: result.themeProfile });
-      await onApply(result.themeProfile);
-      onDraftChange(result.themeProfile);
+      await onRootApply(result.themeProfile);
+      onRootDraftChange(result.themeProfile);
       setShowThemeTransfer(false);
       onNotice(`已导入主题包：${result.summary.assetCount} 个资源，${result.summary.widgetCount} 个桌面组件。`);
     } catch (error) {
@@ -343,15 +421,15 @@ export function PhoneThemeApp({
     } finally {
       setThemeTransferBusy(false);
     }
-  }, [onApply, onDesktopThemeChange, onDraftChange, onNotice]);
+  }, [onRootApply, onDesktopThemeChange, onRootDraftChange, onNotice]);
 
   const handleResetTheme = useCallback(async () => {
     setThemeTransferBusy(true);
     try {
       const result = await resetThemePackageState();
       onDesktopThemeChange({ widgets: result.widgets, iconLayout: result.iconLayout, dock: result.dock, folders: result.folders, themeProfile: result.themeProfile });
-      await onApply(result.themeProfile);
-      onDraftChange(result.themeProfile);
+      await onRootApply(result.themeProfile);
+      onRootDraftChange(result.themeProfile);
       setConfirmThemeReset(false);
       onNotice("已恢复默认外观，壁纸库、自定义组件和自定义 App 已保留。");
     } catch (error) {
@@ -360,7 +438,7 @@ export function PhoneThemeApp({
     } finally {
       setThemeTransferBusy(false);
     }
-  }, [onApply, onDesktopThemeChange, onDraftChange, onNotice]);
+  }, [onRootApply, onDesktopThemeChange, onRootDraftChange, onNotice]);
 
   function handleBack() {
     if (section === "menu") {
@@ -379,6 +457,21 @@ export function PhoneThemeApp({
             {/* Section 1: 外观定制 — 2x2 card grid */}
             <div>
               <h3 className="appearance-menu-section-title">Appearance</h3>
+              <div className="flex items-center gap-2 mt-2 mb-2">
+                {["日间配置","夜间配置"].map((label,i)=><button key={label} type="button" aria-pressed={editingNight===Boolean(i)} className="flex-1 rounded-xl py-2 ts-13" style={{background:editingNight===Boolean(i)?"var(--c-icon-active)":"var(--c-card)",color:editingNight===Boolean(i)?"var(--c-header-bg)":"var(--c-text-title)"}} onClick={()=>setEditingNight(Boolean(i))}>{label}</button>)}
+              </div>
+              {editingNight&&<div className="flex items-center justify-between gap-2 mb-2 ts-12">
+                <span>{rootDraft.nightAppearance?"独立夜间配置":"当前继承日间配置"}</span>
+                <button type="button" className="rounded-xl px-3 py-2 bg-[var(--c-card)]" onClick={()=>{
+                  if(rootDraft.nightAppearance&&!window.confirm("用日间配置覆盖夜间外观？"))return;
+                  const next={...rootDraft,nightAppearance:captureThemeAppearance(rootDraft)};onRootDraftChange(next);void onRootApply(next);
+                }}>复制日间配置</button>
+                {rootDraft.nightAppearance&&<button type="button" className="rounded-xl px-3 py-2 bg-[var(--c-card)]" onClick={()=>{
+                  if(!window.confirm("清除独立夜间配置并恢复继承？"))return;
+                  const next={...rootDraft,nightAppearance:undefined};onRootDraftChange(next);void onRootApply(next);
+                }}>恢复继承</button>}
+              </div>}
+
               <div className="card-grid mt-2.5">
                 {MENU_ITEMS.filter(item => ["palette", "wallpaper", "icons", "widgets"].includes(item.section)).map((item) => (
                   <button
@@ -404,10 +497,82 @@ export function PhoneThemeApp({
               </div>
             </div>
 
+            <div>
+              <h3 className="appearance-menu-section-title">Lock Screen</h3>
+              <button type="button" className="app-card card-featured mt-2.5" onClick={()=>setSection("lock")}>
+                <span className="card-icon card-icon-glass"><LockKeyhole size={21} strokeWidth={1.75}/></span>
+                <div className="card-featured-body"><div className="card-featured-label">手机锁屏</div><div className="card-featured-desc">壁纸、时间样式与密码</div></div>
+                <span className="card-featured-chevron"><IconChevronRight/></span>
+              </button>
+            </div>
+
             {/* Section 2: 系统设置 — Glass list group (has toggle) */}
             <div>
               <h3 className="appearance-menu-section-title">System Settings</h3>
               <div className="menu-group mt-2.5">
+                <div className="menu-item" style={{display:"block",padding:"12px 14px"}}>
+                  <div className="ts-14 font-medium">显示与外观</div>
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    {[{key:"day",label:"日间"},{key:"night",label:"夜间"},{key:"system",label:"跟随系统"}].map(item=>{
+                      const selected=(draft.cssOverrides["--phone-appearance"]||"day")===item.key;
+                      return <button key={item.key} type="button" aria-pressed={selected} className="flex flex-col items-center gap-2 ts-12" onClick={()=>{
+                        const next={...draft,cssOverrides:{...draft.cssOverrides,"--phone-appearance":item.key}};
+                        onDraftChange(next);void onApply(next);
+                      }}>
+                        <span className="relative w-full max-w-[66px] h-[86px] rounded-xl overflow-hidden border" style={{borderColor:selected?"var(--c-icon-active)":"var(--c-card-border)",background:item.key==="system"?"linear-gradient(90deg,#f3f3f7 50%,#202126 50%)":item.key==="night"?"#202126":"#f3f3f7"}}>
+                          {[0,1,2].map(i=><span key={i} className="absolute left-[12%] right-[12%] h-[17px] rounded-md" style={{top:12+i*23,background:item.key==="system"?"linear-gradient(90deg,#fff 50%,#383940 50%)":item.key==="night"?"#383940":"#fff"}}/>)}
+                        </span>
+                        <span>{item.label}</span>
+                        <span aria-hidden="true" className="w-4 h-4 rounded-full border flex items-center justify-center" style={{borderColor:selected?"var(--c-icon-active)":"var(--c-card-border)"}}>{selected&&<span className="w-2 h-2 rounded-full bg-[var(--c-icon-active)]"/>}</span>
+                      </button>;
+                    })}
+                  </div>
+                  <p className="mt-2 ts-11 text-[var(--c-text)]">跟随系统时自动读取设备外观；已设置的独立主题颜色保持优先。</p>
+                </div>
+                <details className="menu-item" style={{display:"block",padding:"12px 14px"}}>
+                  <summary className="glass-material-summary ts-14 font-medium"><span>玻璃材质</span><ChevronDown className="glass-material-chevron" size={17} aria-hidden="true"/></summary>
+                  <div className="mt-3 flex flex-col gap-3">
+                    <ThemeGlassPreview draft={draft} night={editingNight}/>
+                    <p className="ts-11 text-[var(--c-text)]">实时预览 · 当前编辑的日间／夜间主题</p>
+                    {[
+                      {key:"--widget-glass-tint",label:"底色不透明度",min:0,max:80,initial:20,unit:"%"},
+                      {key:"--widget-glass-blur",label:"背景模糊",min:-30,max:30,initial:22,unit:"px"},
+                      {key:"--widget-glass-saturation",label:"背景饱和度",min:100,max:200,initial:160,unit:"%"},
+                      {key:"--widget-glass-highlight",label:"边缘高光",min:0,max:100,initial:25,unit:"%"},
+                      {key:"--widget-glass-edge",label:"边缘宽度",min:0,max:2,initial:1,unit:"px"},
+                    ].map(item=>{
+                      const stored=parseFloat(draft.cssOverrides[item.key]??"");
+                      const savedClear=parseFloat(draft.cssOverrides["--widget-glass-clarity"]??"0");
+                       const value=item.key==="--widget-glass-blur"&&Number.isFinite(savedClear)&&savedClear>0
+                         ? -Math.min(30,Math.round(savedClear*.3))
+                         : Number.isFinite(stored)?Math.min(item.max,Math.max(item.min,item.key.endsWith("-highlight")?stored*100:stored)):item.initial;
+                      return <label key={item.key} className="flex flex-col gap-1">
+                        <span className="flex justify-between items-center ts-12"><span className="flex items-center gap-2">{item.label}{item.key==="--widget-glass-saturation"&&<span aria-hidden="true" className="glass-saturation-swatch" style={{filter:`saturate(${value}%)`}}/>}</span><span className="tabular-nums">{item.key==="--widget-glass-blur"&&value<0?`清透 ${Math.abs(Math.round(value))}`:`${Math.round(value)}${item.unit}`}</span></span>
+                        <input className="ui-slider w-full" aria-label={item.label} type="range" min={item.min} max={item.max} step={1} value={value} onChange={e=>{
+                          const n=Number(e.target.value);
+                          const overrides={...draft.cssOverrides};
+                          if(item.key==="--widget-glass-blur"){
+                            overrides[item.key]=`${Math.max(0,n)}px`;
+                            if(n<0)overrides["--widget-glass-clarity"]=`${Math.round(-n*100/30)}%`;
+                            else delete overrides["--widget-glass-clarity"];
+                          }else overrides[item.key]=item.key.endsWith("-highlight")?String(n/100):n+item.unit;
+                          const next={...draft,cssOverrides:overrides};
+                          onDraftChange(next);
+                        }}/>
+                      </label>;
+                    })}
+                    <div className="glass-material-actions">
+                      <button type="button" className="glass-material-action glass-material-reset" onClick={()=>{
+                        const cssOverrides={...draft.cssOverrides};
+                        for(const key of ["--widget-glass-tint","--widget-glass-blur","--widget-glass-clarity","--widget-glass-saturation","--widget-glass-highlight","--widget-glass-edge"])delete cssOverrides[key];
+                        const next={...draft,cssOverrides};onDraftChange(next);void onApply(next);
+                      }}><RotateCcw size={15} aria-hidden="true"/>恢复默认</button>
+                      <button type="button" className="glass-material-action glass-material-save" onClick={()=>{void onApply(draft);onNotice("玻璃材质已保存");}}><Save size={15} aria-hidden="true"/>保存材质</button>
+                    </div>
+                    <p className="ts-11 text-[var(--c-text)]">0px 不额外增加玻璃模糊；向左减轻雾面，向右增加模糊。壁纸本身的模糊度另行设置；背景饱和度在彩色壁纸上更明显。</p>
+                     <p className="ts-11 text-[var(--c-text)]">适用于玻璃模式的小组件、图标外罩、文件夹和 Dock；透明样式及自定义皮肤保持原样。</p>
+                  </div>
+                </details>
                 <div className="menu-item desktop-grid-setting">
                   <span className="card-icon card-icon-glass"><LayoutGrid size={20}/></span>
                   <span className="menu-label appearance-menu-item-label">桌面行列</span>
@@ -432,6 +597,18 @@ export function PhoneThemeApp({
                     <div className="absolute w-[18px] h-[18px] bg-white rounded-full top-[2px] pointer-events-none" style={{left:gridConfig.hideLabels?20:2,transition:"0.2s",boxShadow:"0 2px 4px rgba(0,0,0,0.15)"}}/>
                   </label>
                 </div>
+                <div className="menu-item desktop-grid-setting">
+                  <span className="card-icon card-icon-glass"><AppWindow size={20}/></span>
+                  <span className="menu-label appearance-menu-item-label">显示底部导航条</span>
+                  <label className="block w-10 h-[22px] cursor-pointer relative shrink-0 ml-auto">
+                    <input aria-label="显示底部导航条" type="checkbox" role="switch" checked={draft.showDesktopRecents===true} onChange={e=>{const next={...draft,showDesktopRecents:e.target.checked};onDraftChange(next);void onApply(next);}} className="w-full h-full rounded-[11px] m-0 outline-none" style={{appearance:"none",backgroundColor:draft.showDesktopRecents?"var(--c-success)":"var(--c-page-body-bg)",transition:"0.2s"}}/>
+                    <div className="absolute w-[18px] h-[18px] bg-white rounded-full top-[2px] pointer-events-none" style={{left:draft.showDesktopRecents?20:2,transition:"0.2s",boxShadow:"0 2px 4px rgba(0,0,0,0.15)"}}/>
+                  </label>
+                </div>
+                {draft.showDesktopRecents&&<label className="menu-item desktop-grid-setting desktop-icon-size-setting">
+                  <span className="card-icon card-icon-glass"><AppWindow size={20}/></span><span className="menu-label appearance-menu-item-label">导航条位置</span>
+                  <span className="desktop-icon-size-control"><input className="ui-slider" type="range" min={0} max={40} step={1} aria-label="导航条位置" value={draft.desktopHomeBarLift??0} onChange={e=>{const next={...draft,desktopHomeBarLift:Number(e.target.value)};onDraftChange(next);void onApply(next);}}/><span className="menu-desc tabular-nums">{draft.desktopHomeBarLift??0}px</span></span>
+                </label>}
                 {/* 状态栏开关 + 位置调节 */}
                 {(() => {
                   const caseItem = MENU_ITEMS.find(i => i.section === "case")!;
@@ -572,6 +749,8 @@ export function PhoneThemeApp({
               </div>
             </div>
           </div>
+        ) : section === "lock" ? (
+          <PhoneLockSettings standalone/>
         ) : section === "wallpaper" ? (
           <WallpaperPage
             draft={draft}
@@ -652,7 +831,7 @@ export function PhoneThemeApp({
       {showThemePresets && createPortal(
         <ContentDialog
           title="主题预设"
-          confirmLabel={undefined}
+          confirmLabel=""
           cancelLabel="关闭"
           onConfirm={() => setShowThemePresets(false)}
           onCancel={() => {
@@ -1128,6 +1307,8 @@ function TextScalePage({
     const next = normalizeThemeProfile({ ...draft, fontAssetId: null, cssOverrides });
     let cleanupFailed = false;
     try {
+      onDraftChange(next);
+      await onApply(next);
       if (assetId) {
         try {
           await deleteThemeAsset(assetId);
@@ -1136,8 +1317,6 @@ function TextScalePage({
           console.warn("[Font] asset cleanup failed:", err);
         }
       }
-      onDraftChange(next);
-      await onApply(next);
       onNotice(cleanupFailed ? "已清除上传字体，资源稍后可再清理" : "已清除上传字体");
     } catch (err) {
       console.error("[Font] clear failed:", err);
@@ -1237,13 +1416,7 @@ function GlobalCSSPage({
   onApply: (next: ThemeProfile) => Promise<void> | void;
   onNotice: (text: string) => void;
 }) {
-  const [localCSS, setLocalCSS] = useState(() => {
-    // Read latest from storage in case 小卷 updated it
-    try {
-      const { readThemeProfile } = require("@/lib/theme-storage");
-      return readThemeProfile().globalCustomCSS || draft.globalCustomCSS;
-    } catch { return draft.globalCustomCSS; }
-  });
+  const [localCSS, setLocalCSS] = useState(draft.globalCustomCSS);
 
   function handleApply() {
     const next = normalizeThemeProfile({ ...draft, globalCustomCSS: localCSS });
@@ -1404,11 +1577,11 @@ function IconSkinPage({
     if (!confirmDeleteId) return;
     const { iconId, assetId } = confirmDeleteId;
     setConfirmDeleteId(null);
-    if (!/^https?:\/\//i.test(assetId)) await deleteThemeAsset(assetId);
     const next = updateIconSkin(draft, iconId, null);
     setIconUrlDrafts(current => ({ ...current, [iconId]: "" }));
     onDraftChange(next);
     await onApply(next);
+    if (!/^https?:\/\//i.test(assetId)) await deleteThemeAsset(assetId);
     onNotice("已还原默认图标");
   }, [confirmDeleteId, draft, onDraftChange, onApply, onNotice]);
 
@@ -1452,12 +1625,11 @@ function IconSkinPage({
 
   const handleDockDeleteConfirm = useCallback(async () => {
     setConfirmDeleteDock(false);
-    if (draft.dockSkinAssetId) {
-      await deleteThemeAsset(draft.dockSkinAssetId);
-    }
+    const assetId = draft.dockSkinAssetId;
     const next = normalizeThemeProfile({ ...draft, dockSkinAssetId: null });
     onDraftChange(next);
     await onApply(next);
+    if (assetId) await deleteThemeAsset(assetId);
     setDockThumbUrl(null);
     onNotice("已还原 DOCK 栏背景");
   }, [draft, onDraftChange, onApply, onNotice]);
@@ -1465,7 +1637,6 @@ function IconSkinPage({
   const handleResetAll = useCallback(async () => {
     const ids = Object.values(activeSkins).filter(Boolean) as string[];
     if (draft.dockSkinAssetId) ids.push(draft.dockSkinAssetId);
-    await Promise.all(ids.filter(id => !/^https?:\/\//i.test(id)).map(id => deleteThemeAsset(id)));
     const cleared: ThemeProfile = {
       ...draft,
       iconSkins: {},
@@ -1479,6 +1650,7 @@ function IconSkinPage({
     const next = normalizeThemeProfile(cleared);
     onDraftChange(next);
     await onApply(next);
+    await Promise.all(ids.filter(id => !/^https?:\/\//i.test(id)).map(id => deleteThemeAsset(id)));
     setThumbs({});
     setIconUrlDrafts({});
     setDockThumbUrl(null);
@@ -1719,7 +1891,7 @@ function WallpaperPage({
 
   const handleDeleteConfirm = useCallback(async () => {
     if (!confirmDeleteId) return;
-    await deleteThemeAsset(confirmDeleteId);
+    const assetId = confirmDeleteId;
     const updatedLibrary = draft.wallpaperLibrary.filter((id) => id !== confirmDeleteId);
     const next = normalizeThemeProfile({
       ...draft,
@@ -1729,6 +1901,7 @@ function WallpaperPage({
     setConfirmDeleteId(null);
     onDraftChange(next);
     await onApply(next);
+    await deleteThemeAsset(assetId);
   }, [confirmDeleteId, draft, onDraftChange, onApply]);
 
   const handleDeleteCancel = useCallback(() => {
@@ -2068,3 +2241,5 @@ function WidgetManagerPage({
     </div>
   );
 }
+
+

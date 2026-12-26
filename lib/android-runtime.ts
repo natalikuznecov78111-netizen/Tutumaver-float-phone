@@ -17,7 +17,7 @@ export function installAndroidRuntime(){
   const request=new Request(input,init),url=new URL(request.url);
   if(url.origin!==location.origin||!url.pathname.startsWith('/api/'))return originalFetch(input,init);
   const origin=readAndroidServiceOrigin();
-  if(!origin)return new Response(JSON.stringify({error:'此功能需要网站服务，请在设置 → 安卓应用中填写原网站地址。'}),{status:503,headers:{'Content-Type':'application/json'}});
+  if(!origin)return new Response(JSON.stringify({error:'此功能需要网站服务，当前 APK 未提供对应接口；请使用网页端。'}),{status:503,headers:{'Content-Type':'application/json'}});
   if(request.signal.aborted)throw new DOMException('Aborted','AbortError');
   // Keep API keys/URLs scoped to requests already targeting our own server routes.
   const headers=Object.fromEntries(request.headers.entries());

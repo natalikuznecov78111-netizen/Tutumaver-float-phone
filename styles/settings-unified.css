@@ -30,11 +30,12 @@
 .settings-unified .settings-dialog-heading button{padding:6px;border:0;border-radius:50%;background:var(--settings-field);color:inherit}
 .settings-unified .settings-prompt-text{width:100%;min-height:160px;height:36vh;max-height:360px;resize:vertical;overflow:auto;padding:13px;line-height:1.7;font-size:calc(14px * var(--app-text-scale,1));box-sizing:border-box}
 .settings-unified .settings-prompt-actions{display:flex;justify-content:space-between;gap:12px;flex:none}
-@media(prefers-color-scheme:dark){.settings-unified{--settings-background:#1c1c1e;--settings-card:#2c2c2e;--settings-field:#3a3a3c;--settings-ink:#f2f2f7;--settings-muted:#aaaab1;--settings-border:rgba(255,255,255,.12)}}
+[data-phone-appearance="night"] .settings-unified{--settings-background:#1c1c1e;--settings-card:#2c2c2e;--settings-field:#3a3a3c;--settings-ink:#f2f2f7;--settings-muted:#aaaab1;--settings-border:rgba(255,255,255,.12);color-scheme:dark}
 
 .settings-unified :is(.menu-label,.binding-choice-label,.binding-choice-value){color:var(--settings-ink)}
 .settings-unified .binding-picker-body{min-height:0;overflow-y:auto;overscroll-behavior:contain}
-@media(prefers-color-scheme:dark){.settings-unified :is(.text-black,.text-gray-800,.text-gray-900){color:var(--settings-ink)}.settings-unified .bg-white{background:var(--settings-card)}}
+[data-phone-appearance="night"] .settings-unified :is(.text-black,.text-gray-800,.text-gray-900){color:var(--settings-ink)}
+[data-phone-appearance="night"] .settings-unified .bg-white{background:var(--settings-card)}
 
 .settings-unified .ai-behavior-page{font-family:inherit}
 .settings-unified .ai-behavior-page :is(button,input,textarea,select){font-family:inherit}
@@ -85,8 +86,8 @@
 .settings-unified .content-quantity-row:last-child{border-bottom:0}
 .settings-unified .content-quantity-row>strong{font-size:inherit;font-weight:700;overflow-wrap:anywhere}
 .settings-unified .content-quantity-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;min-width:0}
-.settings-unified .content-quantity-fields label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:calc(12px * var(--app-text-scale,1));font-weight:500}
-.settings-unified .content-quantity-fields input{box-sizing:border-box;width:100%;min-width:0;min-height:40px;padding:9px 10px;font-family:inherit;font-size:calc(14px * var(--app-text-scale,1));line-height:1.4}
+.settings-unified .content-quantity-fields label{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:calc(12px * var(--app-text-scale,1));font-weight:500;line-height:1.5;overflow-wrap:anywhere}
+.settings-unified .content-quantity-fields input{box-sizing:border-box;width:100%;min-width:0;min-height:40px;padding:9px 10px;font-family:inherit;font-size:inherit;line-height:1.4}
 .settings-unified .content-quantity-row>.ui-btn,.settings-unified .settings-prompt-actions>.ui-btn{font-family:inherit;font-size:calc(12px * var(--app-text-scale,1));line-height:1.5;min-height:36px;padding:7px 14px;white-space:normal;overflow-wrap:anywhere}
 .settings-unified .content-quantity-row>.ui-btn{align-self:flex-end}
 .settings-unified .settings-prompt-actions{flex-wrap:wrap}
@@ -100,3 +101,12 @@
 .settings-unified .text-image-mask-toggle:focus-visible{outline:2px solid var(--settings-ink);outline-offset:3px}
 
 .settings-unified .ai-media-row{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;box-sizing:border-box;text-align:left;font-family:inherit;line-height:1.5;min-width:0}
+
+.settings-unified {color-scheme:light;--c-card-border:var(--settings-border);--c-panel-border:var(--settings-border);--c-input-border:var(--settings-border)}
+[data-phone-appearance="night"] .settings-unified :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),textarea,select){color:var(--settings-ink);border-color:var(--settings-border);background-color:var(--settings-field)}
+[data-phone-appearance="night"] .settings-unified .voice-favorite-filters button{background:var(--settings-card);color:var(--settings-ink)}
+[data-phone-appearance="night"] .settings-unified .voice-favorite-filters button[aria-pressed="true"]{background:var(--settings-ink);color:var(--settings-background);border-color:var(--settings-ink)}
+
+/* LAB 015: secondary screen contrast. */
+
+[data-phone-appearance="night"] .settings-unified{color-scheme:dark}

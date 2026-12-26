@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { loadStickerPacksForCharacters, resolvePackStickerMap, type StickerPack } from "@/lib/custom-sticker-storage";
+import { loadStickerPacksForUser, resolvePackStickerMap, type StickerPack } from "@/lib/custom-sticker-storage";
 import { BUILTIN_SCREEN_EFFECTS, loadBuiltinScreenEffectSettings, screenEffectsEnabled } from "@/lib/chat-screen-effects";
 
 // ── Emoji categories ─────────────────────────────
@@ -133,9 +133,10 @@ interface StickerPanelProps {
     onSend: (name: string, stickerUrl?: string) => void;
     characterId?: string;
     characterIds?: string[];
+    userIdentityId?: string;
 }
 
-export function StickerPanel({ onSend, characterId, characterIds }: StickerPanelProps) {
+export function StickerPanel({ onSend, characterId, characterIds, userIdentityId }: StickerPanelProps) {
     const [stickerPacks, setStickerPacks] = useState<StickerPack[]>([]);
     const [activePackId, setActivePackId] = useState<string | null>(null);
     const [packUrlMap, setPackUrlMap] = useState<Record<string, string>>({});
@@ -149,7 +150,7 @@ export function StickerPanel({ onSend, characterId, characterIds }: StickerPanel
             return;
         }
         let cancelled = false;
-        const packs = loadStickerPacksForCharacters(ids).filter(pack => pack.stickers.length > 0);
+        const packs = loadStickerPacksForUser(ids, userIdentityId).filter(pack => pack.stickers.length > 0);
         setStickerPacks(packs);
         setActivePackId(prev => (prev && packs.some(pack => pack.id === prev) ? prev : packs[0]?.id ?? null));
         Promise.all(packs.map(async pack => [pack.id, await resolvePackStickerMap(pack)] as const)).then(entries => {
@@ -163,7 +164,7 @@ export function StickerPanel({ onSend, characterId, characterIds }: StickerPanel
             setPackUrlMap(next);
         });
         return () => { cancelled = true; };
-    }, [characterId, characterIds]);
+    }, [characterId, characterIds, userIdentityId]);
 
     const activePack = stickerPacks.find(pack => pack.id === activePackId) ?? stickerPacks[0] ?? null;
 

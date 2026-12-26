@@ -1,4 +1,5 @@
-import { loadPhoneLock, type PhoneLockConfig } from './phone-lock';
+import { loadPhoneLock, resolvePhoneLockWallpaper, type PhoneLockConfig } from './phone-lock';
+import { readThemeProfile } from './theme-storage';
 import { getChatImageFromIndexedDB } from './chat-asset-storage';
 
 export type PreparedPhoneLock = { config: PhoneLockConfig; wallpaper: string };
@@ -10,7 +11,9 @@ export async function preparePhoneLockForFirstPaint(): Promise<PreparedPhoneLock
 
     let wallpaper = '';
     try {
-        const ref = config.wallpaper;
+        const preference = readThemeProfile().cssOverrides['--phone-appearance'];
+        const night = preference === 'night' || (preference === 'system' && typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        const ref = resolvePhoneLockWallpaper(config, night);
         wallpaper = /^(data:|https?:|blob:)/.test(ref)
             ? ref
             : ref ? await getChatImageFromIndexedDB(ref) || '' : '';

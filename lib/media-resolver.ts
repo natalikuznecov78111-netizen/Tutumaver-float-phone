@@ -37,6 +37,7 @@ export type MediaResolverRequest = {
   /** auto uses the shared album strategy; generate skips the album; text saves a description without an API request. */
   mode?: "auto" | "generate" | "text";
   userInitiated?: boolean;
+  userOwned?: boolean;
   useReferenceImage?: boolean;
   signal?: AbortSignal;
   /** Caller records use only after caption checks succeed. */
@@ -181,13 +182,13 @@ async function generateMedia(request: MediaResolverRequest, intentKind: MediaInt
   const now = Date.now();
   appendPhotoRecords([{
     id: photoLibraryId, assetId, originalName: `${request.appId}-${now}.png`,
-    linkedCharacterIds: characterId && request.channel !== "twitter_alt" ? [characterId] : [],
+    linkedCharacterIds: !request.userOwned && characterId && request.channel !== "twitter_alt" ? [characterId] : [],
     sharedPairIds: [], aiUsable: true, visionStatus: "unprocessed",
-    usageHistory: request.deferUsage ? [] : [{
+    usageHistory: request.userOwned || request.deferUsage ? [] : [{
       channel: request.channel, characterId: request.actor.type === "official" ? request.actor.officialId : request.actor.characterId,
       accountId: request.accountId, targetId: request.targetId, usedAt: now,
     }],
-    origin: "generated", generatedByCharacterId: characterId, generationPrompt: generated.prompt, sourceAppId: request.appId,
+    origin: "generated", generatedByUser:request.userOwned||undefined, generatedByCharacterId:request.userOwned?undefined:characterId, generationPrompt: generated.prompt, sourceAppId: request.appId,
     sourceAccountId: request.actor.type === "official" ? request.actor.officialId : request.channel === "twitter_alt" ? request.accountId : undefined,
     createdAt: now, updatedAt: now,
   }]);

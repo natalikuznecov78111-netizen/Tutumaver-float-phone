@@ -1,4 +1,6 @@
-import { memoryHasRevocableSources, memoryDateLabel } from "./memory-event-meta";
+import {memoryRunState,withMemoryRun,memoryRunFailed,memoryRunSucceeded,memoryRunSignal} from "./memory-runtime";
+import {acknowledgeCoreEvents} from "./memory-storage";
+import { memoryDateLabel } from "./memory-event-meta";
 import type { MemoryEntry } from "./memory-types";
 import { DEFAULT_CORE_MEMORY_PROMPT } from "./memory-types";
 import {
@@ -6,14 +8,11 @@ import {
     loadMemoryEntriesByType,
     saveMemoryEntry,
     getCoreMemoryCounter,
-    resetCoreMemoryCounter,
-    getLastCoreSummarizedTimestamp,
     setLastCoreSummarizedTimestamp,
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { simpleLLMCall } from "./api-helpers";
 
-const coreBuildingSet = new Set<string>();
 
 type CoreTimelineItem = {
     id: string;
@@ -35,13 +34,16 @@ function formatCoreTimelineForSummarization(
     };
 }
 
-export async function runCoreMemoryPipeline(
+async function runCoreMemoryUnlocked(
     characterId: string,
     characterName: string,
-    options?: { force?: boolean },
+    options?: { force?: boolean; automatic?: boolean },
 ): Promise<{ success: boolean; error?: string; rebuiltCount?: number }> {
     const config = loadMemoryConfig();
+    const counterAtStart=getCoreMemoryCounter(characterId);
     const allLongTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
+    const previousCore=await loadMemoryEntriesByType(characterId,"core");
+    const covered=new Set(previousCore.flatMap(e=>Array.isArray(e.metadata?.sourceLongTermIds)?e.metadata!.sourceLongTermIds as string[]:[]));
 
     if (allLongTermEntries.length === 0) {
         return { success: false, error: "没有可用于总结核心记忆的长期记忆" };
@@ -52,10 +54,8 @@ export async function runCoreMemoryPipeline(
         return { success: false, error: "未配置记忆总结 API（请在绑定配置 → 辅助API绑定中设置）" };
     }
 
-    const afterTimestamp = options?.force ? undefined : (getLastCoreSummarizedTimestamp(characterId) ?? undefined);
     const entries = allLongTermEntries
-        .filter(entry => !memoryHasRevocableSources(entry))
-        .filter(entry => !afterTimestamp || entry.createdAt > afterTimestamp)
+        .filter(entry => !covered.has(entry.id)&&(!options?.automatic||!memoryRunState(characterId).baseline||entry.createdAt>=memoryRunState(characterId).baseline!))
         .map(entry => ({
             id: entry.id,
             timestamp: entry.createdAt,
@@ -68,11 +68,13 @@ export async function runCoreMemoryPipeline(
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     if (entries.length === 0) {
-        if (!options?.force) resetCoreMemoryCounter(characterId);
+        if (!options?.force) acknowledgeCoreEvents(characterId,counterAtStart);
         return { success: false, error: "没有新的长期记忆需要总结" };
     }
 
-    const formatted = formatCoreTimelineForSummarization(entries);
+    const pendingCount=entries.length;let chars=0;const limited=entries.filter(entry=>{if(chars+entry.content.length>16000)return false;chars+=entry.content.length;return true;}).slice(0,20);
+    if(!limited.length)return {success:false,error:"核心提炼素材单条过长，请先在记忆库拆分保存"};
+    const formatted = formatCoreTimelineForSummarization(limited);
     if (!formatted) return { success: false, error: "格式化核心记忆数据失败" };
 
     const { eventsText, earliest, latest } = formatted;
@@ -82,15 +84,16 @@ export async function runCoreMemoryPipeline(
         .replace(/\{\{earliest\}\}/gi, earliest)
         .replace(/\{\{latest\}\}/gi, latest)
         .replace(/\{\{events\}\}/gi, eventsText)
-        .replace(/\{\{longTermMemories\}\}/gi, eventsText);
+        .replace(/\{\{longTermMemories\}\}/gi, eventsText) + "\n每条核心记忆正文最多5000字。信息较多时按主题分段，保留事实，不截断。";
 
     const result = await simpleLLMCall(
         apiConfig,
         [{ role: "user", content: prompt }],
-        { temperature: 0.3 },
+        {appId:"memory", temperature: 0.3,signal:memoryRunSignal(characterId),label:`${options?.automatic?"自动":"手动"}核心记忆·${characterName}·本轮1组` },
     );
 
-    if (!result.content) {
+    if (memoryRunSignal(characterId)?.aborted)return {success:false,error:"核心提炼已暂停，原文与已有进度保留"};
+    if (result.error || !result.content) {
         return { success: false, error: result.error || "核心记忆总结失败" };
     }
     if (result.wasTruncated) {
@@ -104,7 +107,7 @@ export async function runCoreMemoryPipeline(
 
     const now = new Date().toISOString();
     const sourceCounts = new Map<string, number>();
-    for (const entry of entries) {
+    for (const entry of limited) {
         sourceCounts.set(entry.sourceApp, (sourceCounts.get(entry.sourceApp) || 0) + 1);
     }
     let dominantSource: MemoryEntry["sourceApp"] = "chat";
@@ -115,7 +118,7 @@ export async function runCoreMemoryPipeline(
             maxCount = count;
         }
     }
-    const sourceSessionIds = Array.from(new Set(entries.flatMap(entry => entry.sourceSessionIds)));
+    const sourceSessionIds = Array.from(new Set(limited.flatMap(entry => entry.sourceSessionIds)));
 
     const coreEntry: MemoryEntry = {
         id: `mem_core_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -127,7 +130,8 @@ export async function runCoreMemoryPipeline(
         createdAt: now,
         updatedAt: now,
         metadata: {
-            summarizedLongTermEntries: entries.length,
+            summarizedLongTermEntries: limited.length,
+            sourceLongTermIds: limited.map(entry => entry.id),
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,
         },
@@ -135,9 +139,7 @@ export async function runCoreMemoryPipeline(
     await saveMemoryEntry(coreEntry);
 
     setLastCoreSummarizedTimestamp(characterId, latest);
-    if (!options?.force) {
-        resetCoreMemoryCounter(characterId);
-    }
+    if(limited.length===pendingCount)acknowledgeCoreEvents(characterId,counterAtStart);
 
     return { success: true, rebuiltCount: 1 };
 }
@@ -146,20 +148,12 @@ export async function maybeRunCoreMemoryPipeline(
     characterId: string,
     characterName: string,
 ): Promise<void> {
-    const config = loadMemoryConfig();
-    if (!config.autoBuildCoreEnabled) return;
-
-    const counter = getCoreMemoryCounter(characterId);
-    if (counter < config.coreSummarizationInterval) return;
-
-    if (coreBuildingSet.has(characterId)) return;
-    coreBuildingSet.add(characterId);
-    try {
-        const result = await runCoreMemoryPipeline(characterId, characterName);
-        if (!result.success) {
-            console.warn("[CoreMemory] Auto summary failed:", result.error);
-        }
-    } finally {
-        coreBuildingSet.delete(characterId);
-    }
+    const config=loadMemoryConfig();if(!config.autoBuildCoreEnabled||memoryRunState(characterId).paused||(memoryRunState(characterId).retryAfter||0)>Date.now())return;
+    if(getCoreMemoryCounter(characterId)<config.coreSummarizationInterval)return;
+    await runCoreMemoryPipeline(characterId,characterName,{automatic:true});
 }
+
+export async function runCoreMemoryPipeline(characterId:string,characterName:string,options?:{force?:boolean;automatic?:boolean}):ReturnType<typeof runCoreMemoryUnlocked>{
+ return withMemoryRun(characterId,async()=>{try{const result=await runCoreMemoryUnlocked(characterId,characterName,options);if(memoryRunSignal(characterId)?.aborted)return result;if(result.success)memoryRunSucceeded(characterId);else memoryRunFailed(characterId,result.error||'核心提炼失败');return result;}catch(error){memoryRunFailed(characterId,String(error));throw error;}},{success:false,error:'该角色已有记忆任务进行中，请稍后继续'});
+}
+

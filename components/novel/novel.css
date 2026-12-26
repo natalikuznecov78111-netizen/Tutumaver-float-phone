@@ -13,3 +13,19 @@
 .nn .nn-draftresume{display:flex;align-items:center;gap:9px;width:100%;padding:12px 13px;border-radius:13px;background:var(--nn-wash);font-size:calc(12px * var(--app-text-scale,1));margin:0 0 14px;text-align:left}.nn .nn-draftresume>svg:last-child{margin-left:auto;color:#aaa}
 
 .nn .nn-avatarpick{padding:0;border:1px solid #e8e8ec;background:#f1f1f3;cursor:pointer}.nn .nn-avatarsettings{display:flex;align-items:center;gap:16px;margin:4px 0 23px}.nn .nn-avatarsettings h3{font-size:calc(13px * var(--app-text-scale,1))}.nn .nn-avatar.small{width:28px;height:28px;font-size:calc(11px * var(--app-text-scale,1))}.nn .nn-commentauthor{display:flex;align-items:center;gap:8px;min-width:0}.nn .nn-commentauthor small{overflow-wrap:anywhere}.nn .nn-authorline{display:flex;align-items:center;gap:8px}
+
+/* LAB: neutral novel library night palette; authored cover artwork is unchanged. */
+[data-phone-appearance="night"] .nn{--nn-ink:#ededee;--nn-muted:#a7a7af;--nn-line:#3b3b40;--nn-wash:#2d2d31;--nn-night-bg:#19191b;--nn-night-card:#242427;background:var(--nn-night-bg);color:var(--nn-ink);color-scheme:dark}
+[data-phone-appearance="night"] .nn :is(.nn-topbar,.nn-nav,.nn-modal){background:var(--nn-night-bg);color:var(--nn-ink);border-color:var(--nn-line)}
+[data-phone-appearance="night"] .nn :is(.nn-pill.outline,.nn-stylecard,.nn-zone,.nn-notice,.nn-avatarpick,.nn-avatar,.nn-tags span,.nn-tag,.nn-modalhead button){background:var(--nn-wash);color:var(--nn-ink);border-color:var(--nn-line)}
+[data-phone-appearance="night"] .nn :is(.nn-nav .active,.nn-tabs .active){color:var(--nn-ink)}
+[data-phone-appearance="night"] .nn .nn-tabs .active:after{background:var(--nn-ink)}
+[data-phone-appearance="night"] .nn :is(.nn-pill.on,.nn-btn.primary,.nn-tagoption.on){background:#e4e4e7;color:#202024}
+[data-phone-appearance="night"] .nn .nn-stylecard.selected{background:#39393e;border-color:#a0a0a8}
+[data-phone-appearance="night"] .nn :is(.nn-bookrow p,.nn-profile p,.nn-bookhero p,.nn-description,.nn-postfoot,.nn-textbtn,.nn-brand,.nn-zone p,.nn-stylecard p){color:var(--nn-muted)}
+[data-phone-appearance="night"] .nn .nn-switch{background:#49494f}
+[data-phone-appearance="night"] .nn .nn-switch.on{background:#86868f}
+
+/* LAB 015: secondary screen contrast. */
+
+[data-phone-appearance="night"] .nn{--nn-night-bg:#242424;--nn-night-card:#2c2c2e;--nn-wash:#343436;--nn-line:#414143}

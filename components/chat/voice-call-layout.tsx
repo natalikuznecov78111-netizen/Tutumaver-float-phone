@@ -10,6 +10,28 @@ export function TranscriptCard({ name, avatar, lines, roundStart, playingId, bus
 }) {
     const scroll = useRef<HTMLDivElement>(null);
     const restored = useRef(false);
+    const previousLines=useRef(new Set(lines.map(line=>line.id)));
+    const frame=useRef(0),touching=useRef(false);
+    const stopAuto=()=>{if(frame.current)cancelAnimationFrame(frame.current);frame.current=0;};
+    useEffect(()=>()=>stopAuto(),[]);
+    useEffect(()=>{
+        const next=new Set(lines.map(line=>line.id));
+        const fresh=lines.some(line=>line.role==="assistant"&&!previousLines.current.has(line.id));
+        previousLines.current=next;
+        const el=scroll.current;
+        if(!fresh||!el||touching.current)return;
+        stopAuto();
+        const start=el.scrollTop,target=Math.max(0,el.scrollHeight-el.clientHeight);
+        if(target-start>el.clientHeight*3){el.scrollTop=target;return;}
+        const t=performance.now();
+        const tick=(now:number)=>{if(touching.current){frame.current=0;return;}const p=Math.min(1,(now-t)/130);el.scrollTop=start+(target-start)*(1-Math.pow(1-p,3));frame.current=p<1?requestAnimationFrame(tick):0;};
+        frame.current=requestAnimationFrame(tick);
+    },[lines]);
+    useEffect(()=>{
+        const release=()=>{touching.current=false;};
+        window.addEventListener("pointerup",release);window.addEventListener("pointercancel",release);
+        return()=>{window.removeEventListener("pointerup",release);window.removeEventListener("pointercancel",release);};
+    },[]);
     useEffect(() => () => { if (positions && personKey && scroll.current) positions.set(personKey, scroll.current.scrollTop); }, [positions, personKey]);
     const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
     const origin = useRef({ x: 0, y: 0 });
@@ -25,7 +47,7 @@ export function TranscriptCard({ name, avatar, lines, roundStart, playingId, bus
     }, [positions, personKey]);
     return <section className="chat-call-person-card">
         {avatarHeader || <div className="chat-call-card-avatar">{avatar ? <img src={avatar} alt={name}/> : <span>{name[0] || "?"}</span>}</div>}
-        <div className="chat-call-card-transcript" ref={scroll} onScroll={() => { if (positions && personKey && scroll.current) positions.set(personKey, scroll.current.scrollTop); }} tabIndex={0} aria-label={`${name}的通话内容`}>
+        <div className="chat-call-card-transcript" ref={scroll} onPointerDownCapture={()=>{touching.current=true;stopAuto();}} onTouchStart={()=>{touching.current=true;stopAuto();}} onTouchEnd={()=>{touching.current=false;}} onTouchCancel={()=>{touching.current=false;}} onWheel={stopAuto} onScroll={() => { if (positions && personKey && scroll.current) positions.set(personKey, scroll.current.scrollTop); }} tabIndex={0} aria-label={`${name}的通话内容`}>
             {lines.map(line => <div key={line.id} data-line-id={line.id} className="chat-call-line"
                 onContextMenu={e => { if (!onSelect) return; e.preventDefault(); cancelHold(); onSelect(line.id); }}
                 onPointerDown={e => { if (!onSelect || (e.target as HTMLElement).closest("button")) return; cancelHold(); origin.current = { x:e.clientX,y:e.clientY }; hold.current = setTimeout(() => { onSelect(line.id); hold.current = null; }, 550); }}

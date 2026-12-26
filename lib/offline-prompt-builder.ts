@@ -52,11 +52,14 @@ export function buildOfflinePromptHistory(
     const history: ChatMessage[] = [];
     const binding=resolveBinding(loadBindingConfig(),session.isGroup?undefined:session.contactId,session.isGroup?"group_chat":"chat");
     const hasVision=loadApiConfigs().some(item=>item.id===binding.apiConfigId&&item.enableImageRecognition===true);
+    if (pendingImage?.usage !== "decoration" && pendingImage?.ref && pendingImage.recognition !== "manual" && !hasVision) {
+        throw new Error("本轮互动图片需要 API 开启识图，未发送请求，请开启识图或重新添加手动描述");
+    }
     // Keep story prose intact: image-only ChatMessage is separate because the renderer
     // formats mediaType=image as a photo directive instead of a text paragraph.
-    const attach=(image:ChatOfflineTurn["userImage"],id:string,role:"user"|"assistant",at:string) => {
+    const attach=(image:ChatOfflineTurn["userImage"],id:string,role:"user"|"assistant",at:string,current = false) => {
         if(!image || image.usage==="decoration" || image.recognition==="manual" || !image.ref || !hasVision)return;
-        history.push({id,sessionId:session.id,role,content:offlineImageContext(image),mediaType:"image",mediaUrl:image.ref,mediaData:{label:"线下场景图片（实际视觉数据，角色只根据可识别内容判断）"},status:"sent",createdAt:at});
+        history.push({id,sessionId:session.id,role,content:offlineImageContext(image),mediaType:"image",mediaUrl:image.ref,mediaData:{label:"线下场景图片（实际视觉数据，角色只根据可识别内容判断）"},status:"sent",createdAt:at,...(current?{offlineCurrentInput:true as const}:{})});
     };
     const scene = loadChatOfflineSceneState(session.id)?.active;
     const storyBase = scene ? (scene.storyStartedAt || scene.startedAt) : null;
@@ -92,15 +95,17 @@ export function buildOfflinePromptHistory(
         attach(image,`${turn.id}_supplement_visual_${image.id}`,'user',new Date().toISOString());
     }}
     if (pendingUserContent.trim() || pendingImage) {
+        const current = Boolean(pendingUserContent.trim() || (pendingImage && pendingImage.usage !== "decoration"));
         history.push({
             id: `offline_pending_${Date.now()}`,
             sessionId: session.id,
             role: "user",
+            ...(current ? { offlineCurrentInput: true as const } : {}),
             content: pendingUserContent.trim() + (pendingImage?.targetRole==="assistant"&&pendingImage.usage!=="decoration"?"\n[用户指定下一轮对方画面：请结合本轮文字参考此图续写；图片将展示在你的回复下方，不代表必须描写发送照片。]":"") + offlineImageContext(pendingImage),
             status: "sent",
             createdAt: storyBase ? new Date(new Date(storyBase).getTime() + history.length + 2).toISOString() : new Date().toISOString(),
         });
-        attach(pendingImage,`offline_pending_image_${Date.now()}`,"user",new Date().toISOString());
+        attach(pendingImage,`offline_pending_image_${Date.now()}`,"user",new Date().toISOString(),current);
     }
     return history;
 }

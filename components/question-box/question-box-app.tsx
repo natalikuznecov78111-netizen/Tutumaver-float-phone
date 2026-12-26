@@ -1,4 +1,5 @@
 "use client";
+import {batchReportOf,formatBatchReport} from '@/lib/generation-batch-result';
 import { GroupShareTargets } from "@/components/chat/group-share-targets";
 
 import { openSharedChatSession } from '@/lib/chat-notification-events';
@@ -141,7 +142,7 @@ export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onN
           }), ...batch.questions],
         }));
       }
-      const notices = mode === "questions" ? [`本次新增 ${batch.questions.length} 道问题${batch.questions.length < requested ? "，低于本轮目标" : ""}`] : [];
+      const notices = mode === "questions" ? [formatBatchReport(batchReportOf(batch.questions)!)] : [];
       if (found.size) notices.push(`收到 ${found.size} 条新回答`);
       else if (mode === "answers") notices.push("本次没有生成可用回答");
       onNotice?.(`${notices.join("；")}。`);
@@ -173,7 +174,7 @@ export function QuestionBoxApp({ onClose, onNotice }: { onClose: () => void; onN
       others.splice(position, 0, userQuestion);
       if (Date.now() >= target.endsAt) { setNow(Date.now()); onNotice?.("本期已结束，问题没有投递。"); setDraft(body); return; }
       updateBox(target.id, row => ({ ...row, questions: [...row.questions, ...others], lastArrivalAt: Date.now() }));
-      onNotice?.("匿名问题已混入这一批。");
+      onNotice?.("你的匿名问题已投递。"+formatBatchReport(batchReportOf(others)!));
     } catch { if (Date.now() < target.endsAt) { updateBox(target.id, row => ({ ...row, questions: [...row.questions, userQuestion] })); onNotice?.("其他问题暂时生成失败，你的问题已单独投递。"); } else { setDraft(body); onNotice?.("本期已结束，问题没有投递。"); } } finally { setBusy(false); }
   };
   const eraseAll = () => { if (!window.confirm("将删除全部提问箱记录、头像和封面。确定继续？")) return; if (!window.confirm("再次确认：全部提问箱数据删除后无法恢复。")) return; setState(emptyBoxState()); setPage("home"); setBoxId(null); setDrawer(false); onNotice?.("提问箱数据已清除。"); };
@@ -291,4 +292,5 @@ function DurationPicker({ value, setValue, custom, setCustom, random = false }: 
 function CountPicker({ value, setValue }: { value: number; setValue: (v: number) => void }) {
   return <div className={styles.field}>每次最多收几题<div className={styles.segment}>{[1, 2, 3, 4, 5].map(count => <button key={count} className={value === count ? styles.selected : ""} onClick={() => setValue(count)}>{count}</button>)}</div><small>这是上限；选 5 题也可能只收到 3 题。</small></div>;
 }
+
 

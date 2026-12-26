@@ -40,7 +40,7 @@ export async function generateSmsReply(thread: SmsThread, state: SmsState, mode:
       role: m.direction === "outgoing" ? "user" : "assistant", status: "sent",
       content: `${m.direction === "outgoing" ? `来信[${m.id}]` : "我"}：${m.original}`, createdAt: new Date(m.createdAt).toISOString() })),
   });
-  const prompt = assemblePromptPayload({ ...cognition, character, userIdentity: real ? resolveUserIdentity(character.id,"sms") : null, history: cognition.truncatedHistory, preset, worldBooks, regexes, appId: "sms", appTags: ["sms"], timeContext: buildCharacterTimeContext(character.timeZone) });
+  const prompt = assemblePromptPayload({ ...cognition, character,  userIdentity: real ? resolveUserIdentity(character.id,"sms") : null, history: cognition.truncatedHistory, preset, worldBooks, regexes, appId: "sms", appTags: ["sms"], timeContext: buildCharacterTimeContext(character.timeZone) });
   const knowledge = real ? `这是用户已知的真实号码。用户称呼：${resolveUserIdentity(character.id, "chat")?.name ?? "用户"}。${chat ? `Chat 当前${chat.blocked ? "被用户拉黑，Chat 发信会被拒收" : "可以联系"}。好友申请：${chat.requests.join("；") || "无"}。` : "重写仅依据当时记录，不使用今日联系状态。"}` : `这是陌生来信号码 ${thread.number}。系统可能知道实际操作者，但你不知道；不要从系统的人设、用户身份、共享记忆或数据库推断它必然属于用户。你目前的判断：${thread.awareness === "suspected" ? `怀疑是用户，但未确认；依据：${compact(thread.suspicion || "近期措辞", 80)}` : thread.awareness === "confirmed" ? "你已有充分依据确认是用户" : "身份未知"}。只有短信内容与已知的事实可作为身份线索。可以怀疑、要求验证、误判或拒绝回答。`;
   const instruction: LLMMessage = { role: "system", content: [
     "你正在封闭的虚构手机世界里收发普通 SMS，不接触现实电话网络。请按人设自由决定回应、沉默、继续试探或屏蔽这个具体来信号码。",
@@ -57,7 +57,7 @@ export async function generateSmsReply(thread: SmsThread, state: SmsState, mode:
     "只输出 JSON：{\"send\":true/false,\"channel\":\"sms/request/wait/call\",\"requestMessage\":\"申请附言，选择 request 时填写\",\"messages\":[{\"original\":\"角色语言原文\",\"translated\":\"忠实简体中文译文\"}],\"reactions\":[{\"messageId\":\"刚刚收到的来信ID\",\"emoji\":\"单个表情\"}],\"awareness\":\"unknown/suspected/confirmed\",\"suspicion\":\"角色可解释的线索\",\"block\":false,\"summary\":\"仅基于自己已知事实的短信关系摘要，200字以内\"}。reactions 可省略，偶尔只对真实收到的用户短信贴一个合适表情，不要次次贴。identity 的确认必须有真实可见的充分证据；不可仅因发送者实际是用户而确认。不要在短信里写动作或系统事实。",
   ].join("\n") };
   const task = mode === "reply" ? "收到短信后决定是否回应；若用户要求通话，可选择小手机 Phone 来电。" : mode === "proactive" ? thread.blockedByMe ? "短信已被用户拉黑。结合关系和时间，自行决定是否通过小手机 Phone 给用户已知真实号码打电话，或等待。" : "现在是否想通过短信、Chat 好友申请或小手机 Phone 联系用户？" : mode === "regenerate" ? "重写刚才这次短信回复。" : "用户按下召唤键，请考虑现在回复或者主动开启一个话题。";
-  const raw = await sendLLMRequest(api, preset, [...prompt, instruction, { role: "user", content: task }], regexes, { characterName: character.name, userName: real ? resolveUserIdentity(character.id, "chat")?.name : "陌生号码" }, { appId: "sms", appTags: ["sms"], skipOutputRegex: true, skipWorldline: mode === "regenerate" });
+  const raw = await sendLLMRequest(api, preset, [...prompt, instruction, { role: "user", content: task }], regexes, { characterName: character.name, userName: real ? resolveUserIdentity(character.id, "chat")?.name : "陌生号码" }, { operation: `短信·${mode}`, appId: "sms", appTags: ["sms"], skipOutputRegex: true, skipWorldline: mode === "regenerate" });
   const match = raw.match(/\{[\s\S]*\}/);
   if (!match) throw new Error("短信回复格式无效，可重试");
   const data = JSON.parse(match[0]) as Record<string, unknown>;
@@ -73,3 +73,4 @@ export async function generateSmsReply(thread: SmsThread, state: SmsState, mode:
   if(deferred)queueBusySms(thread.id,chooseBusyResumeAt(active!),anchor);else clearBusySms(thread.id,anchor);
   return { deferred, messages, reactions, awareness, suspicion: typeof data.suspicion === "string" ? data.suspicion.slice(0, 120) : undefined, block: data.block === true, summary: typeof data.summary === "string" ? data.summary.slice(0, 400) : undefined, channel: validCall ? "call" : channel === "call" ? "wait" : channel, requestMessage: typeof data.requestMessage === "string" ? data.requestMessage.trim().slice(0, 160) : undefined };
 }
+

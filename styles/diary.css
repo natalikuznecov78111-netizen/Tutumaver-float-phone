@@ -397,7 +397,7 @@
   font-family: var(--app-font-family) !important;
 }
 
-.diary-translation-error { color: #9d3939; font-size: 12px; margin: 6px 0; }
+.diary-translation-error { color: #9d3939; font-size:calc(12px * var(--app-text-scale,1)); margin: 6px 0; }
 
 .diary-entry-header-actions {
   display: inline-flex;
@@ -3915,4 +3915,4 @@
   font-family: var(--diary-entry-font-family) !important;
 }
 
-.city-draft-photo .city-edit-photo-description{position:static!important;width:auto!important;height:auto!important;border-radius:8px!important;font-size:11px;padding:6px;background:#f1f3f5;color:#555}.city-draft-photo .city-text-photo{cursor:pointer}
+.city-draft-photo .city-edit-photo-description{position:static!important;width:auto!important;height:auto!important;border-radius:8px!important;font-size:calc(11px * var(--app-text-scale,1));padding:6px;background:#f1f3f5;color:#555}.city-draft-photo .city-text-photo{cursor:pointer}

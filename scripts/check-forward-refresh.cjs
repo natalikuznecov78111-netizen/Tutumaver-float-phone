@@ -1,7 +1,16 @@
 const fs=require('fs'),vm=require('vm'),ts=require('typescript'),assert=require('node:assert/strict');
-const source=fs.readFileSync('components/chat/chat-room.tsx','utf8');const handler=source.match(/const onCallBoundary=\(event:Event\)=>\{[^\n]+/)[0];let refreshes=0;
-const box={exports:{},session:{id:'B'},syncMessagesFromStorage:()=>refreshes++,isCallSysMsg:()=>false};vm.runInNewContext(ts.transpileModule(handler+'\nexports.receive=onCallBoundary;', {compilerOptions:{module:ts.ModuleKind.CommonJS,target:99}}).outputText,box);
-box.exports.receive({detail:{message:{sessionId:'B',role:'user',mediaType:'chat_record',mediaData:{forwardRecord:{entries:[{message:{content:'hello'}}]}}}}});assert.equal(refreshes,1,'cached recipient refreshes forwarded snapshot');
-box.exports.receive({detail:{message:{sessionId:'A',mediaType:'chat_record'}}});assert.equal(refreshes,1,'other sessions ignored');box.exports.receive({detail:{message:{sessionId:'B',mediaData:{callEvent:'end'}}}});assert.equal(refreshes,2,'call refresh preserved');box.exports.receive({detail:{message:{sessionId:'B',content:'normal streamed fragment'}}});assert.equal(refreshes,2,'normal streaming behavior unchanged');
-assert(source.includes('mediaType:"chat_record",content:forwardedChatPrompt(forwardDraft),mediaData:{forwardRecord:JSON.parse(JSON.stringify(forwardDraft))}'));
-console.log('PASS: actual cached-chat event handler refreshes only target forwarded snapshot; normal stream and call behavior preserved.');
+const box={exports:{},setTimeout,clearTimeout};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync('lib/chat-message-refresh.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:99}}).outputText,box);
+(async()=>{
+ const target=new EventTarget();let refreshes=0;
+ const stop=box.exports.subscribeChatMessageRefresh('B',()=>refreshes++,target);
+ const send=message=>{const event=new Event('chat-message-pushed');event.detail={message};target.dispatchEvent(event)};
+ const tick=()=>new Promise(r=>setTimeout(r,5));
+ send({sessionId:'A',mediaType:'chat_record'});await tick();assert.equal(refreshes,0);
+ send({sessionId:'B',mediaType:'chat_record'});assert.equal(refreshes,0,'refresh waits for sender append');await tick();assert.equal(refreshes,1);
+ send({sessionId:'B',mediaData:{callEvent:'end'}});await tick();assert.equal(refreshes,2);
+ send({sessionId:'B'});send({sessionId:'B'});await tick();assert.equal(refreshes,3,'same turn inserts coalesce');
+ send({sessionId:'B'});stop();await tick();assert.equal(refreshes,3,'unsubscribe cancels pending refresh');
+ assert(fs.readFileSync('components/chat/chat-room.tsx','utf8').includes('subscribeChatMessageRefresh(session.id, syncMessagesFromStorage)'));
+ console.log('PASS cached Chat refresh: target isolation, append ordering, forward/call inserts, coalescing and cleanup');
+})().catch(e=>{console.error(e);process.exitCode=1});

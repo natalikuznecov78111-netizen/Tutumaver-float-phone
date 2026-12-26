@@ -30,6 +30,7 @@ export type IconSkinScheme = {
    ═══════════════════════════════════════════ */
 export type ThemeProfile = {
   version: 2;
+  nightAppearance?: ThemeAppearance;
   name: string;
   // 壁纸
   wallpaperAssetId: string | null;
@@ -50,6 +51,8 @@ export type ThemeProfile = {
   fontFamily: string;
   // 手机外观
   hideTopBar: boolean;
+  showDesktopRecents?: boolean;
+  desktopHomeBarLift?: number;
   desktopGrid?: DesktopGridConfig;
   // 移动端：手机画面整体上移的像素数，用于裁掉顶部状态栏占位、把底部栏顶回可视区。
   // 0 = 不上移（iOS 等能全屏的浏览器保持 0）；安卓按真实状态栏高度调到刚好铺满。
@@ -181,6 +184,8 @@ export const DEFAULT_THEME_PROFILE: ThemeProfile = {
   fontAssetId: null,
   fontFamily: DEFAULT_FONT_FAMILY,
   hideTopBar: true,
+  showDesktopRecents: false,
+  desktopHomeBarLift: 0,
   desktopGrid: { rows: 6, cols: 4, hideLabels: false },
   statusBarDropPx: 0,
   cssOverrides: {},
@@ -266,6 +271,27 @@ function dedupeById<T extends { id: string }>(items: T[]): T[] {
   return result;
 }
 
+export type ThemeAppearance = Pick<ThemeProfile, "wallpaperAssetId" | "wallpaperBlur" | "wallpaperOpacity" | "wallpaperScale" | "wallpaperX" | "wallpaperY" | "iconSkins" | "iconSchemes" | "activeIconSchemeId" | "dockSkinAssetId" | "fontAssetId" | "fontFamily" | "cssOverrides" | "globalCustomCSS" | "enableGlobalShadows" | "enableGlobalBorder" | "globalBorderColor">;
+
+export function captureThemeAppearance(profile: ThemeProfile): ThemeAppearance {
+  const { cssOverrides, wallpaperAssetId, wallpaperBlur, wallpaperOpacity, wallpaperScale, wallpaperX, wallpaperY, iconSkins, iconSchemes, activeIconSchemeId, dockSkinAssetId, fontAssetId, fontFamily, globalCustomCSS, enableGlobalShadows, enableGlobalBorder, globalBorderColor } = profile;
+  const colors = {...cssOverrides};
+  delete colors["--phone-appearance"];
+  delete colors["--status-bar-top"];
+  delete colors["--status-island-visibility"];
+  delete colors["--desktop-app-icon-scale"];
+  return { wallpaperAssetId, wallpaperBlur, wallpaperOpacity, wallpaperScale, wallpaperX, wallpaperY, iconSkins, iconSchemes, activeIconSchemeId, dockSkinAssetId, fontAssetId, fontFamily, globalCustomCSS, enableGlobalShadows, enableGlobalBorder, globalBorderColor, cssOverrides: colors };
+}
+
+export function resolveThemeAppearance(profile: ThemeProfile, night: boolean): ThemeProfile {
+  if (!night || !profile.nightAppearance) return profile;
+  const cssOverrides = {...profile.nightAppearance.cssOverrides};
+  for (const key of ["--phone-appearance","--status-bar-top","--status-island-visibility","--desktop-app-icon-scale"]) {
+    if (profile.cssOverrides[key] !== undefined) cssOverrides[key] = profile.cssOverrides[key];
+  }
+  return {...profile, ...profile.nightAppearance, cssOverrides};
+}
+
 export function normalizeThemeProfile(raw: unknown): ThemeProfile {
   const source = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 
@@ -330,6 +356,8 @@ export function normalizeThemeProfile(raw: unknown): ThemeProfile {
 
   // ── Display ──
   base.hideTopBar = typeof source.hideTopBar === "boolean" ? source.hideTopBar : base.hideTopBar;
+  base.showDesktopRecents = source.showDesktopRecents === true;
+  base.desktopHomeBarLift = typeof source.desktopHomeBarLift === 'number' && Number.isFinite(source.desktopHomeBarLift) ? Math.max(0,Math.min(40,source.desktopHomeBarLift)) : 0;
   base.statusBarDropPx = typeof source.statusBarDropPx === "number" && isFinite(source.statusBarDropPx as number)
     ? Math.min(120, Math.max(0, Math.round(source.statusBarDropPx as number))) : 0;
 
@@ -376,6 +404,10 @@ export function normalizeThemeProfile(raw: unknown): ThemeProfile {
 
   base.updatedAt = typeof source.updatedAt === "string" ? source.updatedAt as string : new Date().toISOString();
 
+  if (source.nightAppearance && typeof source.nightAppearance === "object" && !Array.isArray(source.nightAppearance)) {
+    const night = normalizeThemeProfile({...base, ...source.nightAppearance, nightAppearance: undefined});
+    base.nightAppearance = captureThemeAppearance(night);
+  }
   return base;
 }
 

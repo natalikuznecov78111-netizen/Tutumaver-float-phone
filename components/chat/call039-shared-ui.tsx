@@ -23,11 +23,12 @@ export type Call039Line = {
 export type Call039ComposeKind = "speech" | "action";
 
 export function Call039LineView({
-  line, showSpeaker = false, playing = false, onPlay, onMenu,
+  line, showSpeaker = false, playing = false, phoneBubble = false, onPlay, onMenu,
 }: {
   line: Call039Line;
   showSpeaker?: boolean;
   playing?: boolean;
+  phoneBubble?: boolean;
   onPlay: (line: Call039Line) => void;
   onMenu: (line: Call039Line, anchor: DOMRect) => void;
 }) {
@@ -73,6 +74,7 @@ export function Call039LineView({
         role="button"
         tabIndex={0}
         aria-label={isAction ? "长按编辑动作" : hasTranslation ? "点击展开或收起翻译，长按显示操作菜单" : "长按显示操作菜单"}
+        aria-expanded={hasTranslation ? expanded : undefined}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -84,7 +86,8 @@ export function Call039LineView({
           if (hasTranslation) setExpanded(value => !value);
         }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && hasTranslation) { event.preventDefault(); setExpanded(value => !value); }
+          if ((event.target as HTMLElement).closest("button")) return;
+          if ((event.key === "Enter" || event.key === " ") && hasTranslation) { event.preventDefault(); setExpanded(value => !value); }
         }}
       >
         {isAction ? (
@@ -96,13 +99,16 @@ export function Call039LineView({
                 onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => { event.stopPropagation(); onPlay(line); }}
               >{playing ? <Pause size={14} fill="currentColor"/> : <Play size={14} fill="currentColor"/>}</button>
-              <span className="vc-original">{content}</span>
+              {phoneBubble ? <div className="vc-bubble-copy">
+                <span className="vc-original">{content}</span>
+                {hasTranslation && expanded && <div className="vc-translation">{bilingual!.translated}</div>}
+              </div> : <span className="vc-original">{content}</span>}
               <span className="vc-bubble-right">
                 {line.duration && <span className="vc-duration">{line.duration}</span>}
                 
               </span>
             </div>
-            {hasTranslation && expanded && <div className="vc-translation">{bilingual!.translated}</div>}
+            {!phoneBubble && hasTranslation && expanded && <div className="vc-translation">{bilingual!.translated}</div>}
           </>
         )}
       </div>

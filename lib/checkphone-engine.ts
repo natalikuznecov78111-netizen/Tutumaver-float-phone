@@ -1,7 +1,10 @@
 import { createBuiltinPreset } from "./builtin-preset";
+import {attachYoutubeNativeRefs} from './ytb-checkphone-videos';
 import {projectReconciliations} from './phone-reconcile';
 import {projectPlayChats} from "./checkphone-play";
-import { sharedCommunicationsPrompt, sharedCommunicationRows, isUserCommunicationName } from "./checkphone-communications";
+import { withdrawYtbIncome } from "./ytb-runtime";
+import {ytbCheckPhonePrompt,parseLiveFeelings} from "./ytb-checkphone-bridge";
+import { sharedCommunicationsPrompt, sharedCommunicationRows, isUserCommunicationName, allowedCheckPhoneContact } from "./checkphone-communications";
 import { mergeNativePhoneIntoCheckPhone } from "./phone-checkphone";
 import { loadChatContacts } from "./chat-storage";
 import { loadPhoneManifest } from "./checkphone-storage";
@@ -15,8 +18,8 @@ import { getChatMessagePreview, loadChatMessages, loadChatSessions, type ChatMes
 import {
   CHECKPHONE_APP_SPECS,
   type CheckPhoneAssetsPayload,
-    type CheckPhoneYoutubePayload,
-   type CheckPhoneBilibiliPayload,
+  type CheckPhoneBilibiliPayload,
+  type CheckPhoneBrowserPayload,
   type CheckPhoneDouyinComment,
   type CheckPhoneChatPayload,
   type CheckPhoneDouyinPayload,
@@ -30,10 +33,10 @@ import {
   type CheckPhoneTakeoutCategory,
   type CheckPhoneTakeoutPayload,
   type CheckPhoneXPayload,
+  type CheckPhoneYoutubePayload,
   CHECKPHONE_DOCK_APP_IDS,
   CHECKPHONE_FIXED_APP_IDS,
   getCheckPhonePromptTags,
-  type CheckPhoneBrowserPayload,
   type CheckPhoneMessagesPayload,
   type CheckPhoneMessageThread,
   type CheckPhoneMusicPayload,
@@ -107,7 +110,7 @@ function resolveCheckPhoneConfigs(characterId: string): {
 } {
   const binding = resolveBinding(loadBindingConfig(), characterId, "checkphone");
   const apiConfigs = loadApiConfigs();
-  const presets = loadPresets();
+  const presets = loadPresets(characterId);
   const allWorldBooks = loadWorldBooks();
   const allRegexes = loadRegexes();
 
@@ -385,7 +388,7 @@ export async function generateCheckPhoneManifest(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_manifest" },
+      { operation: "generateCheckPhoneManifest", skipOutputRegex: true, appId: "checkphone_manifest" },
     );
 
     if (!rawOutput?.trim()) return { manifest: null, error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
@@ -1174,7 +1177,7 @@ function mergeChatPayload(
       [],
       (supplemental?.contacts ?? []).filter((item) => {
         const name = normalizeEntityName(item.name);
-        return !!name && !blockedNpcOnlyNames.has(name);
+        return !!name && !blockedNpcOnlyNames.has(name) && allowedCheckPhoneContact(characterId,item.name);
       }),
       (item) => normalizeEntityName(item.name) || item.id,
     ).slice(0, 12),
@@ -1193,6 +1196,12 @@ async function buildCheckPhoneAppMessages(
   if (!character) throw new Error("角色不存在");
 
   const userIdentity = resolveUserIdentity(characterId, "checkphone");
+  // Browser history and its dedicated pages use the independent Browser books.
+  if (appId === "browser") {
+    const slot = resolveBinding(loadBindingConfig(), characterId, "checkphone_browser");
+    const books = loadWorldBooks();
+    worldBooks = (slot.worldBookIds || []).map(id => books.find(book => book.id === id)).filter((book): book is WorldBookConfig => !!book);
+  }
   const settings = loadCheckPhoneSettings();
   const memConfig = loadMemoryConfig();
   const { recentBlocks, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "checkphone", {
@@ -1211,6 +1220,7 @@ async function buildCheckPhoneAppMessages(
     ...batchAppIds.map((targetId) => getCheckPhonePromptTags(targetId)[1]),
   ];
   const messages = assemblePromptPayload({
+    
     character,
     history: [],
     preset,
@@ -1234,6 +1244,7 @@ async function buildCheckPhoneAppMessages(
       settings.bilingualTranslationPrompt,
     ),
   });
+  if(batchAppIds.includes("youtube"))messages.push({role:"system",content:ytbCheckPhonePrompt(characterId)});
   if (batchAppIds.length > 1) {
     messages.push({
       role: "system",
@@ -1250,7 +1261,7 @@ async function buildCheckPhoneAppMessages(
     });
   }
   if (batchAppIds.some(id => ["chat", "messages", "phone"].includes(id))) messages.push({role:"system",content:
-    "通信约束：不得生成任何与用户的虚构私聊、短信、电话、语音留言；涉及用户的记录由系统从真实数据源投射，不需要生成。可以在其他角色的谈话中提到用户，但不得把用户写成参与通信的人。正式角色间通信仅限世界关系中存在关系的角色。共享通信记录是已经发生的唯一事实：不得改写既有消息、时间、通话方向与时长；已有会话如果继续聊天，必须保留原消息作为前缀再追加新消息。\n" + sharedCommunicationsPrompt(characterId)
+    "通信约束：不得生成任何与用户的虚构私聊、短信、电话、语音留言；涉及用户的记录由系统从真实数据源投射，不需要生成。可以在其他角色的谈话中提到用户，但不得把用户写成参与通信的人。正式角色间新增私人通信仅限已确认互为Chat好友的角色；未加好友不得生成其联系人、短信、电话或私人Chat。共享通信记录是已经发生的唯一事实：不得改写既有消息、时间、通话方向与时长；已有会话如果继续聊天，只输出新追加消息，不重复输出旧消息；没有新交流就省略该会话。\n" + sharedCommunicationsPrompt(characterId)
   });
   return messages;
 }
@@ -2748,12 +2759,6 @@ function diagnoseXNormalizeFailure(payload: unknown): string {
   return "结构存在字段缺失、时间非法或重复id";
 }
 
-
-
-
-
-
-
 type YoutubeBlockParseResult = {
   parsed: unknown | null;
   sanitizedCandidate: string;
@@ -2780,7 +2785,8 @@ function parseYoutubeSectionEntries(sectionBody: string) {
 }
 
 function parseYoutubeBlockPayload(text: string): YoutubeBlockParseResult {
-  const source = stripJsonWrapperNoise(text).replace(/\r/g, "").trim();
+  const liveFeelings=parseLiveFeelings(text);
+  const source = stripJsonWrapperNoise(text).replace(/\r/g, "").split(/^#\s*(?:直播感想|关联作品)\s*$/m)[0].trim();
   if (!source) return { parsed: null, sanitizedCandidate: "", parseMode: "failed", parseError: "LLM 返回为空" };
 
   const sections = [...source.matchAll(/^#\s*(观看记录|稍后观看|赞过的视频|赞过视频|订阅)\s*$/gm)];
@@ -2841,6 +2847,7 @@ function parseYoutubeBlockPayload(text: string): YoutubeBlockParseResult {
     }));
 
   const parsed = {
+    liveFeelings,
     headerTitle: "YouTube",
     headerSubtitle: "History, Watch later, Liked videos",
     watchHistory,
@@ -2923,6 +2930,7 @@ function normalizeYoutubePayload(payload: unknown): CheckPhoneYoutubePayload | n
   }
 
   return {
+    liveFeelings: record.liveFeelings && typeof record.liveFeelings === "object" ? Object.fromEntries(Object.entries(record.liveFeelings as Record<string,unknown>).flatMap(([id,v])=>{const f=v as Record<string,unknown>;return f&&typeof f.fingerprint==="string"&&typeof f.stateNote==="string"&&typeof f.feeling==="string"?[[id,{fingerprint:f.fingerprint,stateNote:f.stateNote.slice(0,400),feeling:f.feeling.slice(0,500)}]]:[];})):undefined,
     headerTitle: typeof record.headerTitle === "string" && record.headerTitle.trim() ? record.headerTitle.trim() : "YouTube",
     headerSubtitle:
       typeof record.headerSubtitle === "string" && record.headerSubtitle.trim() ? record.headerSubtitle.trim() : "History, Watch later, Liked videos",
@@ -3678,7 +3686,7 @@ export async function generateCheckPhoneDouyin(
       messages,
       regexes,
       { characterName },
-      { skipOutputRegex: true, appId: "checkphone_douyin" },
+      { operation: "generateCheckPhoneDouyin", skipOutputRegex: true, appId: "checkphone_douyin" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -3736,7 +3744,7 @@ export async function generateCheckPhoneInstagram(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_instagram" },
+      { operation: "generateCheckPhoneInstagram", skipOutputRegex: true, appId: "checkphone_instagram" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -3996,7 +4004,7 @@ export async function generateCheckPhoneNotes(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_notes" },
+      { operation: "generateCheckPhoneNotes", skipOutputRegex: true, appId: "checkphone_notes" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
@@ -4033,7 +4041,7 @@ export async function generateCheckPhoneEmail(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_email" },
+      { operation: "generateCheckPhoneEmail", skipOutputRegex: true, appId: "checkphone_email" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
@@ -4081,7 +4089,7 @@ export async function generateCheckPhoneTakeout(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_takeout" },
+      { operation: "generateCheckPhoneTakeout", skipOutputRegex: true, appId: "checkphone_takeout" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -4130,7 +4138,7 @@ export async function generateCheckPhoneTelegram(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_telegram" },
+      { operation: "generateCheckPhoneTelegram", skipOutputRegex: true, appId: "checkphone_telegram" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
@@ -4176,7 +4184,7 @@ export async function generateCheckPhoneSteam(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_steam" },
+      { operation: "generateCheckPhoneSteam", skipOutputRegex: true, appId: "checkphone_steam" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -4235,7 +4243,7 @@ export async function generateCheckPhoneReddit(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_reddit" },
+      { operation: "generateCheckPhoneReddit", skipOutputRegex: true, appId: "checkphone_reddit" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -4295,7 +4303,7 @@ export async function generateCheckPhoneX(
       messages,
       regexes,
       { characterName },
-      { skipOutputRegex: true, appId: "checkphone_x" },
+      { operation: "generateCheckPhoneX", skipOutputRegex: true, appId: "checkphone_x" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -4325,7 +4333,6 @@ export async function generateCheckPhoneX(
     return { payload: null, summary: "", error: message, debugRawOutput: "", debugParseMode: "failed", debugParseError: message };
   }
 }
-
 
 export async function generateCheckPhoneYoutube(
   characterId: string,
@@ -4370,12 +4377,13 @@ export async function generateCheckPhoneYoutube(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_youtube" },
+      { operation: "generateCheckPhoneYoutube", skipOutputRegex: true, appId: "checkphone_youtube" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
     const { parsed, sanitizedCandidate, parseMode, parseError } = parseYoutubeBlockPayload(rawOutput);
-    const payload = normalizeYoutubePayload(parsed);
+    const normalized = normalizeYoutubePayload(parsed);
+    const payload=normalized?attachYoutubeNativeRefs(rawOutput,characterId,normalized):null;
     if (!payload) {
       return {
         payload: null,
@@ -4429,7 +4437,7 @@ export async function generateCheckPhoneBilibili(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_bilibili" },
+      { operation: "generateCheckPhoneBilibili", skipOutputRegex: true, appId: "checkphone_bilibili" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -4556,7 +4564,7 @@ export async function generateCheckPhoneMessages(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_messages" },
+      { operation: "generateCheckPhoneMessages", skipOutputRegex: true, appId: "checkphone_messages" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -4584,7 +4592,7 @@ export async function generateCheckPhoneMessages(
   }
 }
 
-/** Ordinary reverse-phone browser only. The independent special-site browser is untouched; this share edition intentionally excludes YouTube. */
+/** Ordinary reverse-phone browser only. The independent special-site browser is untouched. */
 function normalizeBrowserPayload(payload: unknown): CheckPhoneBrowserPayload | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const record = payload as Record<string, unknown>;
@@ -4745,8 +4753,7 @@ export async function generateCheckPhoneBrowser(
   debugParseError?: string;
   debugNormalizeError?: string;
 }> {
-  // The first-page browser history/bookmarks are regular Check Phone snapshots.
-  // The second-page specialty site alone uses the dedicated checkphone_browser binding.
+  // Browser history/bookmarks share the dedicated Browser world-book scope with specialty pages.
   const { apiConfig, preset, worldBooks, regexes } = resolveCheckPhoneConfigs(characterId);
   if (!apiConfig) return { payload: null, summary: "", error: "未找到可用的 API 配置", debugRawOutput: "", debugParseMode: "failed" };
 
@@ -4762,7 +4769,7 @@ export async function generateCheckPhoneBrowser(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_browser" },
+      { operation: "generateCheckPhoneBrowser", skipOutputRegex: true, appId: "checkphone_browser" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -5014,7 +5021,7 @@ export async function generateCheckPhonePhotos(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_photos" },
+      { operation: "generateCheckPhonePhotos", skipOutputRegex: true, appId: "checkphone_photos" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
@@ -5345,7 +5352,7 @@ export async function generateCheckPhoneChat(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_chat" },
+      { operation: "generateCheckPhoneChat", skipOutputRegex: true, appId: "checkphone_chat" },
     );
 
     if (!rawOutput?.trim()) {
@@ -5566,6 +5573,7 @@ export async function generateCheckPhoneAssets(
   previousPayload?: CheckPhoneAssetsPayload | null,
   previousUpdatedAt?: string,
 ): Promise<{ payload: CheckPhoneAssetsPayload | null; summary: string; error?: string; debugRawOutput?: string }> {
+  withdrawYtbIncome(characterId);
   const { apiConfig, preset, worldBooks, regexes } = resolveCheckPhoneConfigs(characterId);
   if (!apiConfig) return { payload: null, summary: "", error: "未找到可用的 API 配置", debugRawOutput: "" };
 
@@ -5582,7 +5590,7 @@ export async function generateCheckPhoneAssets(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_assets" },
+      { operation: "generateCheckPhoneAssets", skipOutputRegex: true, appId: "checkphone_assets" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
@@ -5867,7 +5875,7 @@ export async function generateCheckPhonePhone(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_phone" },
+      { operation: "generateCheckPhonePhone", skipOutputRegex: true, appId: "checkphone_phone" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -6267,7 +6275,7 @@ export async function generateCheckPhoneShopping(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_shopping" },
+      { operation: "generateCheckPhoneShopping", skipOutputRegex: true, appId: "checkphone_shopping" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", rawOutput: rawOutput ?? "" };
@@ -6525,7 +6533,7 @@ export async function generateCheckPhoneMusic(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_music" },
+      { operation: "generateCheckPhoneMusic", skipOutputRegex: true, appId: "checkphone_music" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -6951,7 +6959,7 @@ export async function generateCheckPhoneDouban(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_douban" },
+      { operation: "generateCheckPhoneDouban", skipOutputRegex: true, appId: "checkphone_douban" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -8029,7 +8037,7 @@ export async function generateCheckPhoneXiaohongshu(
       messages,
       regexes,
       { characterName },
-      { skipOutputRegex: true, appId: "checkphone_xiaohongshu" },
+      { operation: "generateCheckPhoneXiaohongshu", skipOutputRegex: true, appId: "checkphone_xiaohongshu" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -8076,7 +8084,7 @@ export async function generateCheckPhoneWeibo(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_weibo" },
+      { operation: "generateCheckPhoneWeibo", skipOutputRegex: true, appId: "checkphone_weibo" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -8164,7 +8172,7 @@ export async function generateCheckPhoneReading(
       messages,
       regexes,
       { characterName: loadCharacters().find((item) => item.id === characterId)?.name },
-      { skipOutputRegex: true, appId: "checkphone_reading" },
+      { operation: "generateCheckPhoneReading", skipOutputRegex: true, appId: "checkphone_reading" },
     );
 
     if (!rawOutput?.trim()) return { payload: null, summary: "", error: "LLM 返回为空", debugRawOutput: rawOutput ?? "", debugParseMode: "failed" };
@@ -8238,6 +8246,10 @@ function parseCheckPhoneBatchAppOutput(
     case "x":
       parsed = parseXBlockPayload(rawOutput).parsed;
       payload = normalizeXPayload(parsed, characterName);
+      break;
+    case "youtube":
+      parsed = parseYoutubeBlockPayload(rawOutput).parsed;
+      {const base=normalizeYoutubePayload(parsed);payload=base?attachYoutubeNativeRefs(rawOutput,characterId,base):null;}
       break;
     case "bilibili":
       parsed = parseBilibiliBlockPayload(rawOutput).parsed;
@@ -8322,6 +8334,13 @@ export async function generateCheckPhoneAppBatch(
 ): Promise<{ items: CheckPhoneBatchItem[]; error?: string; debugRawOutput?: string }> {
   const appIds = uniqueAppIds(requestedAppIds).slice(0, 4);
   if (appIds.length === 0) return { items: [], error: "请至少选择一个应用" };
+  // Separate the two world-book audiences instead of sending a mixed prompt.
+  if (appIds.includes("browser") && appIds.length > 1) {
+    const groups = [appIds.filter(id => id !== "browser"), ["browser"] as CheckPhoneAppId[]];
+    const results = await Promise.all(groups.map(ids => generateCheckPhoneAppBatch(characterId, ids)));
+    return { items: results.flatMap(result => result.items), error: results.map(result => result.error).filter(Boolean).join("；") || undefined };
+  }
+
 
   const { apiConfig, preset, worldBooks, regexes } = resolveCheckPhoneConfigs(characterId);
   if (!apiConfig) return { items: [], error: "未找到可用的 API 配置" };
@@ -8346,7 +8365,7 @@ export async function generateCheckPhoneAppBatch(
       messages,
       regexes,
       { characterName },
-      { skipOutputRegex: true, appId: "checkphone_batch" },
+      { operation: "generateCheckPhoneAppBatch", skipOutputRegex: true, appId: "checkphone_batch" },
     );
     if (!rawOutput?.trim()) return { items: [], error: "LLM 返回为空", debugRawOutput: rawOutput ?? "" };
 
@@ -8381,10 +8400,11 @@ export function projectCheckPhoneChat(characterId: string, cached: CheckPhoneCha
 }
 
 /** Interactive phone replies read the recipient character's full prompt context. */
-export async function requestPhonePlay(characterId: string, instruction: string, signal?: AbortSignal): Promise<string> {
+export async function requestPhonePlay(characterId: string, instruction: string, signal?: AbortSignal, privateAccessCodeResponse = false): Promise<string> {
  const {apiConfig,preset,worldBooks,regexes}=resolveCheckPhoneConfigs(characterId);
  if(!apiConfig)throw new Error("未找到可用的 API 配置");
  const messages=await buildCheckPhoneAppMessages(characterId,"chat",preset,worldBooks,regexes);
  messages.push({role:"system",content:"本轮为交互式手机操作。忽略此前快照格式，本轮严格按最后指令输出。"},{role:"user",content:instruction});
- return sendLLMRequest(apiConfig,preset,messages,regexes,{characterName:loadCharacters().find(c=>c.id===characterId)?.name},{skipOutputRegex:true,appId:"checkphone_play",signal});
+ return sendLLMRequest(apiConfig,preset,messages,regexes,{characterName:loadCharacters().find(c=>c.id===characterId)?.name},{ operation: "requestPhonePlay",skipOutputRegex:true,appId:"checkphone_play",signal,privateAccessCodeResponse});
 }
+

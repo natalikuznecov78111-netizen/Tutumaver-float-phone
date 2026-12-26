@@ -1,3 +1,4 @@
+import type { RawMemoryProjection } from './raw-memory-dialogue';
 import { queueNativeMemoryUpdate } from "./native-memory-update";
 import { DEFAULT_SMS_SOUND } from "./default-notification-sounds";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
@@ -10,7 +11,7 @@ registerKvMigration(SMS_KEY);
 export type SmsIdentity = { id: string; number: string; region: string; createdAt: number };
 export type SmsReaction = { id: string; emoji: string; by: "user" | "character" };
 export type SmsMessage = { id: string; threadId: string; direction: "outgoing" | "incoming"; original: string; translated?: string; createdAt: number; delivered: boolean; batchId?: string; awarenessAt?: SmsThread["awareness"]; reactions?: SmsReaction[] };
-export type SmsThread = { id: string; characterId: string; identityId: string; number: string; characterNumber: string; alias?: string; backgroundUrl?: string; blockedByMe: boolean; blockedByCharacter: boolean; awareness: "unknown" | "suspected" | "confirmed"; suspicion?: string; summary?: string; updatedAt: number; readAt: number };
+export type SmsThread = { hiddenFromList?: boolean; id: string; characterId: string; identityId: string; number: string; characterNumber: string; alias?: string; backgroundUrl?: string; blockedByMe: boolean; blockedByCharacter: boolean; awareness: "unknown" | "suspected" | "confirmed"; suspicion?: string; summary?: string; updatedAt: number; readAt: number };
 export const DEFAULT_SMS_EMOJI = ["❤️", "👍", "😂", "😮", "😢", "👀", "🔥", "🫶", "🐰", "🥺", "😍", "✨", "💀", "👏", "😡", "💕"];
 export type SmsState = { version: 1; observations?: { id: string; threadId: string; createdAt: number; text: string }[]; contactAliases?: Record<string, string>; realNumber: string; characterNumbers: Record<string,string>; identities: SmsIdentity[]; threads: SmsThread[]; messages: SmsMessage[]; background: string; proactive: "off" | "on" | "rare" | "normal" | "often"; autoExpandTranslation: boolean; ringtoneUrl?: string; soundEnabled?: boolean; emojiChoices: string[]; lastAutoAt: Record<string,number>; contactAttempts: Record<string,number> };
 const empty = (): SmsState => ({ version: 1, realNumber: "", characterNumbers: {}, identities: [], threads: [], messages: [], background: "", proactive: "off", autoExpandTranslation: false, soundEnabled: true, ringtoneUrl: DEFAULT_SMS_SOUND, emojiChoices: [...DEFAULT_SMS_EMOJI], lastAutoAt: {}, contactAttempts: {} });
@@ -47,8 +48,15 @@ export function saveSms(state: SmsState): void {
   state.observations = observations.filter(o => state.threads.some(t => t.id === o.threadId));
   kvSet(SMS_KEY, JSON.stringify(state));
   for (const thread of state.threads) {
-    const count = state.messages.filter(m => m.threadId === thread.id && m.delivered && !previousIds.has(m.id)).length
-      + observations.filter(o => o.threadId === thread.id && !(previous.observations || []).some(p => p.id === o.id)).length;
+    // Consecutive delivered bubbles from the same side form one speaking turn.
+    // Unreceived messages do not reveal their content to the other side.
+    let last: SmsMessage["direction"] | undefined;
+    let count = 0;
+    for (const message of state.messages.filter(m => m.threadId === thread.id && m.delivered).sort((a,b) => a.createdAt-b.createdAt)) {
+      if (!previousIds.has(message.id) && message.direction !== last) count++;
+      last = message.direction;
+    }
+    count += observations.filter(o => o.threadId === thread.id && !(previous.observations || []).some(p => p.id === o.id)).length;
     queueNativeMemoryUpdate([thread.characterId], "sms", count);
   }
   if (typeof window !== "undefined") {
@@ -91,6 +99,7 @@ export function addSmsMessage(state: SmsState, thread: SmsThread, direction: Sms
   const now = Math.max(Date.now(), thread.updatedAt + 1);
   const message: SmsMessage = { id: smsId(), threadId: thread.id, direction, original: original.trim(), translated: translated?.trim(), createdAt: now, delivered: direction === "outgoing" ? !thread.blockedByCharacter : !thread.blockedByMe, batchId, awarenessAt: thread.awareness };
   state.messages.push(message);
+  if(message.delivered) thread.hiddenFromList = false;
   thread.updatedAt = now;
   return message;
 }
@@ -118,7 +127,7 @@ export function phoneFromPersona(persona: string): string {
 }
 
 /** Compact shared-memory view. Keep full threads and virtual-number identity in SMS storage. */
-export function loadSmsProjectionEntries(characterId: string, options: { afterTimestamp?: string; userName?: string; charName?: string; excludeThreadId?: string } = {}): Array<{ id: string; timestamp: string; content: string }> {
+export function loadSmsProjectionEntries(characterId: string, options: { afterTimestamp?: string; userName?: string; charName?: string; excludeThreadId?: string } = {}): RawMemoryProjection[] {
   const state = loadSms();
   const threads = new Map(state.threads.filter(thread => thread.characterId === characterId && thread.id !== options.excludeThreadId).map(thread => [thread.id, thread]));
   const after = options.afterTimestamp ? Date.parse(options.afterTimestamp) : 0;
@@ -127,7 +136,7 @@ export function loadSmsProjectionEntries(characterId: string, options: { afterTi
     if (!thread || !message.delivered || (Number.isFinite(after) && message.createdAt <= after)) return [];
     const name = message.direction === "incoming" ? (options.charName || "对方")
       : message.awarenessAt === "confirmed" || thread.identityId === "real" ? (options.userName || "用户") : `未确认身份的号码 ${thread.number}`;
-    return [{ id: message.id, timestamp: new Date(message.createdAt).toISOString(), content: `[短信 · 号码 ${thread.number}] ${name}：${message.original}` }];
+    return [{ id: message.id, timestamp: new Date(message.createdAt).toISOString(), content: `[短信 · 号码 ${thread.number}] ${name}：${message.original}${message.translated?`（译：${message.translated}）`:''}`,dialogue:{sender:name,isUser:message.direction==='outgoing',original:message.original,translated:message.translated},memoryStream:`sms:${thread.id}`,memorySide:message.direction==='outgoing'?'user':'assistant' }];
   });
   return [...messages, ...(state.observations || []).filter(o => threads.has(o.threadId) && (!after || o.createdAt > after)).map(o => ({id: o.id, timestamp: new Date(o.createdAt).toISOString(), content: `[短信状态] ${o.text}`}))].sort((a,b) => a.timestamp.localeCompare(b.timestamp));
 }

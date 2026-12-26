@@ -4,7 +4,6 @@ import { generateChatCompletion, flattenCompletionResult } from "./chat-engine";
 import { parseAIResponse } from "./rich-message-parser";
 import { splitCallTranscript, VOICE_CALL_FORMAT } from "./call-transcript";
 import { communicationBusy } from "./communication-policy";
-import { loadPhoneState } from "./phone-storage";
 import { phoneId, type PhoneTranscriptLine } from "./phone-storage";
 
 export type PhoneReplyLine = { id: string; original: string; translated?: string };
@@ -36,26 +35,13 @@ function callHistory(sessionId: string, transcript: PhoneTranscriptLine[]): Chat
 }
 
 export async function decidePhoneAnswer(characterId: string): Promise<"answer" | "decline" | "missed" | "busy"> {
-  const character = loadCharacters().find(c => c.id === characterId);
-  if (!character) return "missed";
-  const active=communicationBusy("phone",characterId);
-  if(active?.level===4)return "missed";
-  const repeated=loadPhoneState().calls.filter(c=>c.characterId===characterId&&c.direction==="outgoing"&&Date.now()-c.endedAt<15*60_000).length;
-  const session = phoneContextSession(characterId);
-  const history = loadChatMessages(session.id);
-  try {
-    const result = flattenCompletionResult(await generateChatCompletion(session, history, {
-      appId: "phone", appTags: ["chat", "voice"],
-      callFormatInstruction: [
-        "用户现在通过手机 Phone App 主动打电话给你。请只判断你此刻是否接听，不要写对白。",
-        "结合人设、最近聊天、其他应用上下文、时间和当前关系自然决定。不要为了配合用户而固定接听。",
-        `日历忙碌等级：${active?.level||1}。${active?`当前安排：${active.item.title}。`:""}最近15分钟已有${repeated}次用户来电。这仅可能表示急事，不强制接听。等级2可短接；等级3通常不接，但可按性格和连续来电判断是否短接。`,
-        "只输出 answer / decline / missed / busy 其中一个英文词。",
-      ].join("\n"),
-    }));
-    const token = result.trim().toLowerCase().match(/\b(answer|decline|missed|busy)\b/)?.[1];
-    return (token as "answer" | "decline" | "missed" | "busy") || "missed";
-  } catch { return "missed"; }
+  if (!loadCharacters().some(character => character.id === characterId)) return "missed";
+  await new Promise<void>(resolve => setTimeout(resolve, 2500 + Math.floor(Math.random() * 2001)));
+  const active = communicationBusy("phone", characterId);
+  const chance = active ? ({ 1: 1, 2: 0.7, 3: 0.2, 4: 0 } as const)[active.level] : 1;
+  if (chance === 1) return "answer";
+  if (chance === 0) return "missed";
+  return Math.random() < chance ? "answer" : "missed";
 }
 
 export function queuePhoneUserLine(_characterId: string, text: string): PhoneTranscriptLine {

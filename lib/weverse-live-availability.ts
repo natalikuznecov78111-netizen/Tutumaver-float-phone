@@ -25,7 +25,7 @@ export function weverseLiveAvailability(characterId: string, at = Date.now(), cu
   }
   const wvs=loadWeverseState();
   if(wvs.lives.some(live=>!live.official&&live.id!==currentLiveId&&live.status==="live"&&live.activeCharacterIds.includes(characterId)))return {free:false,reason:"该成员已在另一场 Live 中"};
-  const activity=liveActivity(characterId,at,currentLiveId);if(activity&&activity.id!==currentLiveId&&activity.wvs)return {free:false,reason:"该成员正在其他 Weverse 直播"};
+  const activity=liveActivity(characterId,at,currentLiveId);if(activity?.platform==="ytb")return {free:false,reason:"该成员正在 YouTube 直播"};
   return {free:true,reason:"",scheduledTheme};
 }
 /** A refresh is an opportunity, not a fixed broadcast timetable or repeated reroll. */

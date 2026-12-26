@@ -1,7 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {type ChatMessage,loadChatMessages,syncSharedMusicPosition} from '@/lib/chat-storage';
-import {bindMusicCard} from '@/lib/music-card-data';
+import {bindMusicCard,rebindPlayedMusicCard} from '@/lib/music-card-data';
 import {getMusicControlBridge} from '@/lib/music-control-bridge';
 import {useMusicPlayerOptional} from '@/lib/music-context';
 import type {MusicTrack} from '@/lib/music-storage';
@@ -26,18 +26,25 @@ export function MusicShareCard({msg}:{msg:ChatMessage}) {
  const duration=active?(player.duration||track?.duration||lastDuration.current):(lastDuration.current||track?.duration||0);
  const position=draft??frozen.current;
  const time=(n:number)=>`${Math.floor(Math.max(0,n)/60)}:${String(Math.floor(Math.max(0,n)%60)).padStart(2,'0')}`;
- const ensure=async()=>track||await bindMusicCard(msg);
+ const ensure=async()=>{const t=track||await bindMusicCard(msg);if(t)setTrack(t);return t;};
  const play=async()=>{
   const token=++operation.current;setError('');
   const t=await ensure(),bridge=getMusicControlBridge();if(token!==operation.current)return;
-  if(!t||!bridge){setError('暂时无法播放这首歌');return;}
+  if(!t||!bridge){setError(!t?'未找到歌名与歌手均匹配的歌曲，可在音乐 App 搜索核对艺名':'播放器尚未就绪，请重试');return;}
   const state=bridge.getState();
   if(state.currentTrack?.id===t.id){bridge.setSingleTrackPlayback();if(state.isPlaying)bridge.pause();else{if(state.duration>0&&state.currentTime>=state.duration)bridge.seek(0);bridge.resume();}return;}
-  const saved=loadChatMessages(msg.sessionId).find(m=>m.id===msg.id)?.mediaData?.musicLastPosition??frozen.current;
-  const result=await bridge.playTrack(t,{single:true,startAt:saved});
+  const before=loadChatMessages(msg.sessionId).find(m=>m.id===msg.id);
+  if(!before||before.mediaData?.musicTrackId!==t.id){setError('歌曲卡片已变更，请重新打开');return;}
+  const saved=before.mediaData?.musicLastPosition??frozen.current;
+  const result=await bridge.playTrack(t,{single:true,startAt:saved,allowFallback:true});
   if(token!==operation.current)return;
-  if(result.ok&&bridge.getState().currentTrack?.id===t.id)bridge.seek(saved);
-  else setError(result.message||'暂时无法播放这首歌');
+  if(result.ok&&result.track&&bridge.getState().currentTrack?.id===result.track.id){
+   const resolved=result.track;
+   const nextPosition=Math.max(0,Math.min(saved,resolved.duration||saved));
+   if(resolved.id!==t.id&&!rebindPlayedMusicCard(before,t.id,resolved,nextPosition)){setError('歌曲卡片已变更，请重新打开');return;}
+   frozen.current=nextPosition;lastDuration.current=resolved.duration||lastDuration.current;setTrack(resolved);
+   if(resolved.preview)setError('当前播放试听片段');
+  }else setError(result.message||'暂时无法播放这首歌');
  };
  const seek=async(target:number)=>{
   const token=++operation.current,t=await ensure(),bridge=getMusicControlBridge();
@@ -60,3 +67,4 @@ export function MusicShareCard({msg}:{msg:ChatMessage}) {
   {error&&<small className="chat-music-card-error" role="status">{error}</small>}
  </div>;
 }
+

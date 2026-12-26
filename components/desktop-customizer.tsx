@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import type { ThemeProfile } from "@/lib/theme-types"
 import { IconGlyph } from "@/components/icon-glyph"
 import { X, Palette } from "lucide-react"
@@ -96,20 +96,34 @@ function SegmentControl({ options, value, onChange }: { options: {label: string,
 export function DesktopCustomizer({ draft, onDraftChange, onApply, onClose }: DesktopCustomizerProps) {
   const [activeTab, setActiveTab] = useState<"icons" | "widgets" | "global">("icons")
 
+  const applyRef = useRef(onApply);
+  applyRef.current = onApply;
+  const dirtyRef = useRef(false);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
   useEffect(() => {
+    if (!dirtyRef.current) return;
     const timer = setTimeout(() => {
-      onApply(draft);
+      dirtyRef.current = false;
+      applyRef.current(latestDraft.current);
     }, 300);
     return () => clearTimeout(timer);
-  }, [draft, onApply]);
+  }, [draft]);
+  useEffect(() => () => {
+    if (dirtyRef.current) { dirtyRef.current = false; applyRef.current(latestDraft.current); }
+  }, []);
+
 
   const handleUpdate = (key: string, value: string) => {
     const next = { ...draft, cssOverrides: { ...draft.cssOverrides, [key]: value } }
+    dirtyRef.current = true;
     onDraftChange(next)
   }
 
   const handlePropUpdate = (key: keyof ThemeProfile, value: any) => {
     const next = { ...draft, [key]: value } as ThemeProfile;
+    dirtyRef.current = true;
+    dirtyRef.current = true;
     onDraftChange(next);
   }
 
@@ -122,6 +136,7 @@ export function DesktopCustomizer({ draft, onDraftChange, onApply, onClose }: De
     const nextSchemes = draft.iconSchemes.map(scheme => scheme.id === draft.activeIconSchemeId
       ? { ...scheme, iconSkins: nextSkins, updatedAt }
       : scheme);
+    dirtyRef.current = true;
     onDraftChange({ ...draft, iconSkins: nextSkins, iconSchemes: nextSchemes, updatedAt });
   }
 

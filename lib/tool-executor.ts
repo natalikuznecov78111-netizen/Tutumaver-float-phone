@@ -47,6 +47,9 @@ import {
     sortScheduleItems,
 } from "./calendar-utils";
 import { getMusicControlBridge } from "./music-control-bridge";
+import {musicSource} from "./qq-music-service";
+import {loadPhoneMusic} from "./music-phone-collection";
+
 import { activeListenSession, canCharacterChangeListenTrack, creditCharacterListenTrack, endListenSession, markNextListenTrackAsCharacter, recordListenEntry, startListenSession } from "./together-listening";
 import { loadAllTracks, type MusicTrack } from "./music-storage";
 import {
@@ -132,6 +135,7 @@ export type ToolResult = {
 
 import { extractBase64Blocks, storeMediaBase64, storeMediaBlob, detectMediaType, MEDIA_STORE_PROTOCOL } from "./media-cache-storage";
 
+const musicToolSearchTracks = new Map<string, MusicTrack>();
 const MAX_RESULT_LENGTH = 2000;
 const PROXY_URL = "/api/tool-proxy";
 
@@ -2168,11 +2172,16 @@ async function executeMusicSearchTool(args: Record<string, unknown>): Promise<To
     if (!query) return { name: "搜索音乐", success: false, error: "缺少搜索关键词 query" };
     const limit = clampToolInteger(args.limit, 1, 20, 10);
     const results = await unifiedSearch(query);
+    for (const result of results) {
+        const track = result.qqTrack || result.localTrack || (result.neteaseResult ? neteaseResultToTrack(result.neteaseResult) : null);
+        if (track) musicToolSearchTracks.set(track.id, track);
+    }
+    while (musicToolSearchTracks.size > 200) musicToolSearchTracks.delete(musicToolSearchTracks.keys().next().value!);
     return musicToolSuccess("搜索音乐", {
         query,
         results: results.slice(0, limit).map(result => ({
             source: result.source,
-            songId: result.source === "local" ? result.localTrack?.id : result.neteaseResult?.id,
+            songId: result.qqTrack?.id || result.localTrack?.id || result.neteaseResult?.id,
             title: result.title,
             artist: result.artist,
         })),
@@ -2194,7 +2203,7 @@ async function executeMusicPlayTool(args: Record<string, unknown>, context?: Too
         const track = await resolveMusicTrackById(source, songId);
         if (!track) return { name: "播放音乐", success: false, error: "没有找到指定歌曲" };
         if (fromParticipant) markNextListenTrackAsCharacter();
-        const played = await bridge.playTrack(track);
+        const played = await bridge.playTrack(track, {allowFallback: true});
         if (played.ok && played.track && fromParticipant) creditCharacterListenTrack(played.track);
         return musicToolSuccess("播放音乐", played, {
             continueConversation: false,
@@ -2205,7 +2214,8 @@ async function executeMusicPlayTool(args: Record<string, unknown>, context?: Too
 
     if (!query) return { name: "播放音乐", success: false, error: "缺少 query 或 songId" };
     if (fromParticipant) markNextListenTrackAsCharacter();
-    const played = await bridge.playByQuery(query);
+    const artist = cleanToolString(args.artist ?? args.singer, 120);
+    const played = await bridge.playByQuery(query, artist || undefined);
     if (played.ok && played.track && fromParticipant) creditCharacterListenTrack(played.track);
     return musicToolSuccess("播放音乐", played, {
         continueConversation: false,
@@ -2238,7 +2248,7 @@ async function executeMusicQueueTool(args: Record<string, unknown>, context?: To
         if (track) tracks = [track];
     } else if (query) {
         const results = await unifiedSearch(query);
-        tracks = results.slice(0, limit).map(result => result.source === "local" && result.localTrack ? result.localTrack : result.neteaseResult ? neteaseResultToTrack(result.neteaseResult) : null).filter(Boolean) as MusicTrack[];
+        tracks = results.slice(0, limit).map(result => result.qqTrack || result.localTrack || (result.neteaseResult ? neteaseResultToTrack(result.neteaseResult) : null)).filter(Boolean) as MusicTrack[];
     }
 
     if (tracks.length === 0) return { name: "加入播放列表", success: false, error: "没有找到可加入播放列表的歌曲" };
@@ -2316,6 +2326,12 @@ async function resolveMusicTrackById(source: string, songId: unknown): Promise<M
     const rawId = String(songId).trim();
     if (!rawId) return null;
     const normalizedSource = source.toLowerCase();
+    if (normalizedSource === "qq" || rawId.startsWith("qq_")) {
+        const id = rawId.startsWith("qq_") ? rawId : `qq_${rawId}`;
+        const state = getMusicControlBridge()?.getState();
+        return musicToolSearchTracks.get(id) || [state?.currentTrack, ...(state?.queue || []), ...loadPhoneMusic(), ...await loadAllTracks()]
+            .find((t): t is MusicTrack => !!t && t.id === id) || null;
+    }
     if (normalizedSource === "local" || rawId.startsWith("trk_")) {
         const tracks = await loadAllTracks();
         return tracks.find(track => track.id === rawId) || null;
@@ -2353,7 +2369,7 @@ function neteaseResultToTrack(result: NeteaseSearchResult): MusicTrack {
 
 function formatMusicTrackForTool(track: MusicTrack): Record<string, unknown> {
     return {
-        source: track.id.startsWith("netease_") ? "netease" : "local",
+        source: musicSource(track),
         songId: track.id,
         title: track.title,
         artist: track.artist,
@@ -3251,13 +3267,17 @@ async function mcpRequest(
  * 401 分流：同一个状态码可能来自三个完全不同的地方，指错路会让用户在
  * 「OAuth 授权」按钮上打转（服务器不支持 OAuth 时那条路是死胡同）。
  */
-function describeMcpUnauthorized(wwwAuthenticate: string | undefined, bodyText: string): string {
+function describeMcpUnauthorized(wwwAuthenticate: string | undefined, bodyText: string, hasCredentials = false): string {
     // 托管部署下 middleware 对 /api/tool-proxy 的登录拦截——和 MCP 服务器无关
     if (bodyText.includes("请先登录")) {
         return "鉴权失败（401）：应用登录已过期，请刷新页面重新登录后再试（与 MCP 服务器配置无关）。";
     }
-    // 标准 MCP OAuth 服务器会带 WWW-Authenticate 头，此时点授权按钮才是正解
-    if (wwwAuthenticate) {
+    if (hasCredentials) {
+        return "MCP 鉴权失败（401）：服务器未接受当前访问凭证。请核对 Token 是否完整、有效且具有该 MCP 的权限；"
+            + "“已配置 Token”只表示本地已填写，不表示服务器验证通过。支持 OAuth 的服务也可尝试重新授权。";
+    }
+    // A Bearer challenge alone does not imply that an interactive OAuth endpoint exists.
+    if (wwwAuthenticate && /resource_metadata\s*=|\boauth\b/i.test(wwwAuthenticate)) {
         return "需要 OAuth 授权。请在设置中点击「授权」按钮。";
     }
     return "鉴权失败（401）：Token 可能无效或已过期。本地工具类 MCP 通常不支持 OAuth，"
@@ -3293,7 +3313,7 @@ async function mcpInitialize(server: McpServerConfig, signal?: AbortSignal): Pro
 
     // Handle 401 — 按来源分流：应用登录网关 / 真 OAuth 服务器 / Token 失效
     if (initRes.error?.code === 401) {
-        return { success: false, error: describeMcpUnauthorized(initRes.headers["www-authenticate"], initRes.error.message) };
+        return { success: false, error: describeMcpUnauthorized(initRes.headers["www-authenticate"], initRes.error.message, Object.keys(authHeaders).some(key => key.toLowerCase() === "authorization")) };
     }
 
     if (initRes.error) {
@@ -3370,21 +3390,25 @@ async function ensureTokenFresh(server: McpServerConfig, signal?: AbortSignal): 
 
 /** 用户常把 "Bearer xxx" 整段粘进 Token 栏，发出去会变成 "Bearer Bearer xxx"——这里兜底剥掉前缀。 */
 function bearerAuthValue(accessToken: string): string {
-    return `Bearer ${accessToken.replace(/^bearer\s+/i, "")}`;
+    return `Bearer ${accessToken.trim().replace(/^bearer\s+/i, "").trim()}`;
+}
+
+function setMcpHeader(headers: Record<string, string>, name: string, value: string): void {
+    for (const key of Object.keys(headers)) if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+    headers[name] = value;
 }
 
 function buildMcpAuthHeaders(server: McpServerConfig): Record<string, string> {
     const headers: Record<string, string> = cleanHeaders(server.headers);
-    if (server.accessToken) {
-        headers["Authorization"] = bearerAuthValue(server.accessToken);
+    if (server.accessToken?.trim()) {
+        setMcpHeader(headers, "Authorization", bearerAuthValue(server.accessToken));
     }
     return headers;
 }
 
 function getMcpSessionHeaders(server: McpServerConfig): Record<string, string> {
-    const headers: Record<string, string> = cleanHeaders(server.headers);
-    if (server.sessionId) headers["Mcp-Session-Id"] = server.sessionId;
-    if (server.accessToken) headers["Authorization"] = bearerAuthValue(server.accessToken);
+    const headers = buildMcpAuthHeaders(server);
+    if (server.sessionId) setMcpHeader(headers, "Mcp-Session-Id", server.sessionId);
     return headers;
 }
 
@@ -3523,7 +3547,7 @@ async function resolveMcpOAuthMetadata(
         }
     }
 
-    throw new Error("无法发现 OAuth 授权端点——该服务器可能不支持 OAuth。若已有 Token，直接填入「访问 Token」即可，无需授权。");
+    throw new Error("未找到可访问的 OAuth 授权端点。可能是授权元数据被服务器拒绝、网络不可达，或该服务不提供交互授权；不能仅据此判断 MCP 已损坏。若服务商提供手动访问 Token，请填写最新有效值后重新发现工具。");
 }
 
 function persistMcpOAuthState(server: McpServerConfig): void {
@@ -4124,3 +4148,4 @@ export function formatToolResults(results: ToolResult[]): string {
     }).join("\n");
     return `以下是系统处理结果：\n${items}\n请基于以上结果，继续以角色身份回复用户。不要重复你之前已经说过的内容，不要再次执行相同的动作。`;
 }
+

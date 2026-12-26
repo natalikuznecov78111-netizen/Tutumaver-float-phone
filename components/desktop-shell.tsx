@@ -1,4 +1,9 @@
 "use client";
+import {glassMaterialFill} from "@/lib/glass-material";
+import { syncGlobalChatAppearance } from "@/lib/chat-appearance";
+import { DeviceBatteryIndicator } from "@/components/device-battery";
+import { NetflixApp } from "./netflix/netflix-app";
+import { NetflixPauseBubble } from "./netflix/netflix-pause-bubble";
 import { installKeepAlive } from "@/lib/keep-alive";
 import {SocialNotificationRuntime} from "@/components/social/app-notifications";
 import {preparePhoneOpening,discardPhoneOpening} from '@/lib/phone-opening';
@@ -8,7 +13,7 @@ import {setReversePageIntent} from "@/lib/reverse-phone-state";
 import {REVERSE_NAV} from "@/lib/reverse-phone-runtime";
 import {useAppBack} from "@/lib/back-navigation";
 import { PhoneLockScreen } from "./phone-lock-screen";
-import { loadPhoneLock } from "@/lib/phone-lock";
+import { loadPhoneLock, resolvePhoneLockWallpaper } from "@/lib/phone-lock";
 import { NovelApp } from "./novel/novel-app";
 import { privateDesktopNotice, mergeDesktopNotice, type DesktopMessageNotice } from "@/lib/desktop-message-notice";
 import { isRingtoneSource } from "@/lib/ringtone-source";
@@ -31,6 +36,8 @@ import { PhotosApp } from "@/components/photos/photos-app";
 import { WEV_OPEN_CHAT_LIVE } from "@/lib/weverse-live-collaboration";
 import { WeverseApp } from "@/components/weverse/weverse-app";
 import {LiveBackgroundWindows} from "./live-background-windows";
+import { YoutubeBackground, useYoutubeBackground } from "@/components/ytb/ytb-background";
+import { YtbApp } from "@/components/ytb/ytb-app";
 import { LysnApp } from "@/components/lysn/lysn-app";
 import { SmsApp } from "@/components/sms/sms-app";
 import { PhoneApp } from "@/components/phone/phone-app";
@@ -126,6 +133,8 @@ import {
   DEFAULT_FONT_FAMILY,
   normalizeThemeProfile,
   resolveActiveIconSkins,
+  resolveThemeAppearance,
+  captureThemeAppearance,
   type ThemeProfile
 } from "@/lib/theme-types";
 import { GRID_COLS, GRID_ROWS, WIDGET_SIZE_CELLS, WIDGET_CATALOG, normalizeDesktopGrid, setDesktopGridDimensions, fitDesktopGridToWidgets, type WidgetInstance, type WidgetType } from "@/lib/widget-types";
@@ -154,6 +163,7 @@ import {
   ensureNativeQuestionBoxIcon,
   ensureNativeWorldlineIcon,
   ensureNativeNovelIcon,
+  ensureNativeNetflixIcon,
 } from "@/lib/desktop-layout-storage";
 import { reflowDesktopGrid } from "@/lib/desktop-grid-layout";
 import { WidgetRenderer } from "@/components/widgets/widget-renderer";
@@ -175,6 +185,7 @@ import { installChatSoundListener, playChatSoundOnce, setMiniChatSoundSessionId,
 import { setMascotContext } from "@/lib/mascot-context";
 import { DESKTOP_WIDGETS_CHANGED_EVENT } from "@/lib/mascot-events";
 import { BrowserApp } from "@/components/browser/browser-app";
+import {captureRecentPreview,DesktopRecents,DesktopHomeBar,type RecentApp,type RecentPreview} from "./desktop-recents";
 import { sendBrowserNotification } from "@/lib/browser-notification";
 import type { ChatSharePayload } from "@/lib/chat-share";
 import { completePendingMcpOAuthCallback } from "@/lib/tool-executor";
@@ -637,7 +648,7 @@ function sanitizeDesktopFolders(
   return { folders: nextFolders, layout: trimEmptyTrailingPages(nextLayout, widgets), changed: true };
 }
 
-function StatusClock() {
+function StatusClock({onLock}: {onLock: () => void}) {
   const [label, setLabel] = useState("--:--");
 
   useEffect(() => {
@@ -651,7 +662,7 @@ function StatusClock() {
     return () => window.clearInterval(timer);
   }, []);
 
-  return <span className="status-time">{label}</span>;
+  return <span className="status-time" role="button" tabIndex={0} aria-label={`${label}，双击锁屏`} onDoubleClick={e=>{e.stopPropagation();onLock();}} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onLock();}}} style={{touchAction:"manipulation",userSelect:"none",cursor:"pointer"}}>{label}</span>;
 }
 
 function collectCssOverrides(profile: ThemeProfile): Record<string, string> {
@@ -1101,6 +1112,24 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   }, []);
   useMobileCaretKeyboardLift();
   const [startupLocked,setStartupLocked] = useState(() => initialLockEnabled ?? loadPhoneLock().enabled);
+  const [lockStartsAsleep, setLockStartsAsleep] = useState(false);
+  const [lockWallpaper, setLockWallpaper] = useState(initialLockWallpaper);
+  const lockRequestRef = useRef(0);
+  const lockAppearanceRef = useRef(false);
+  const requestPhoneLock = useCallback(() => {
+    const config = loadPhoneLock();
+    if (!config.enabled) return;
+    const request = ++lockRequestRef.current;
+    setLockWallpaper("");
+    setLockStartsAsleep(true);
+    setStartupLocked(true);
+    const imageRef = resolvePhoneLockWallpaper(config, lockAppearanceRef.current);
+    if (/^(data:|https?:|blob:)/i.test(imageRef)) setLockWallpaper(imageRef);
+    else if (imageRef) void import("@/lib/chat-asset-storage").then(({getChatImageFromIndexedDB})=>getChatImageFromIndexedDB(imageRef)).then(url=>{
+      if (lockRequestRef.current === request) setLockWallpaper(url || "");
+    }).catch(()=>{});
+  }, []);
+
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [layout, setLayout] = useState<DesktopLayout>(DEFAULT_LAYOUT);
   // Dock is an ordered icon-id list (max DOCK_MAX), kept disjoint from `layout`.
@@ -1115,7 +1144,38 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   const [glassPaintPass, setGlassPaintPass] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const reverseVisitState=useReverseVisit();
-  const [activeApp, setActiveApp] = useState<DesktopIconId | null>(null);
+  const [activeApp, setActiveAppState] = useState<DesktopIconId | null>(null);
+  const [recentApps,setRecentApps]=useState<RecentApp[]>([]);
+  const [showRecents,setShowRecents]=useState(false);
+  const currentRecentApp=useRef<DesktopIconId|null>(null);
+  const recentDesktopPreview=useRef<RecentPreview|undefined>(undefined);
+  const setActiveApp=useCallback((value:DesktopIconId|null|((previous:DesktopIconId|null)=>DesktopIconId|null))=>{
+    const previous=currentRecentApp.current;
+    const next=typeof value==="function"?value(previous):value;
+    if(previous===next)return;
+    if(!previous&&next&&shellRef.current?.dataset.recentsEnabled==="true")
+      recentDesktopPreview.current=captureRecentPreview(shellRef.current,true);
+    if(previous&&!isFolderIconId(previous)&&shellRef.current?.dataset.recentsEnabled==="true"&&!shellRef.current.querySelector(".desktop-recents")){
+      const root=shellRef.current;
+      const preview=root?captureRecentPreview(root):undefined;
+      const saved:RecentApp={id:previous,preview};
+      setRecentApps(items=>[saved,...items.filter(item=>item.id!==previous)].slice(0,5));
+    }
+    currentRecentApp.current=next;
+    setShowRecents(false);
+    setActiveAppState(next);
+  },[]);
+  const openRecents=useCallback(()=>{
+    const root=shellRef.current;
+    if(!root||root.dataset.recentsEnabled!=="true")return;
+    const current=currentRecentApp.current;
+    if(current&&!isFolderIconId(current)){
+      const saved:RecentApp={id:current,preview:captureRecentPreview(root)};
+      setRecentApps(items=>[saved,...items.filter(item=>item.id!==current)].slice(0,5));
+    }else recentDesktopPreview.current=captureRecentPreview(root,true);
+    setShowRecents(true);
+  },[]);
+  useAppBack(()=>setShowRecents(false),()=>showRecents,100);
   useEffect(()=>{let cancelled=false,navRevision=0;const timers:ReturnType<typeof setTimeout>[]=[];const fn=(event:Event)=>{const d=(event as CustomEvent).detail||{};if(d.scroll){const root=document.querySelector('[data-active-app]');const targets=Array.from(root?.querySelectorAll<HTMLElement>('*')||[]).filter(e=>e.getClientRects().length&&e.scrollHeight>e.clientHeight+30&&['auto','scroll'].includes(getComputedStyle(e).overflowY));const target=targets.sort((a,b)=>b.clientHeight-a.clientHeight)[0];target?.scrollBy({top:d.scroll*target.clientHeight*.65,behavior:'smooth'});return;}
     if(!d.app)return;const revision=++navRevision;const app=d.app as DesktopIconId;const keys=Object.keys(layoutRef.current);let folderId:string|undefined;let pageIndex=keys.findIndex(key=>(layoutRef.current[key as keyof DesktopLayout]||[]).some(tile=>tile.id===app));
     if(pageIndex<0){folderId=Object.keys(foldersRef.current).find(id=>foldersRef.current[id].icons.includes(app));if(folderId)pageIndex=keys.findIndex(key=>(layoutRef.current[key as keyof DesktopLayout]||[]).some(tile=>tile.id===folderId));}
@@ -1127,9 +1187,12 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   };window.addEventListener(REVERSE_NAV,fn);return()=>{cancelled=true;timers.forEach(clearTimeout);window.removeEventListener(REVERSE_NAV,fn);};},[]);
 
   useAppBack(()=>{if(openFolderId)setOpenFolderId(null);else setActiveApp(null);},()=>!!activeApp||!!openFolderId,1);
+  const youtubeBackground = useYoutubeBackground();
   const notificationMusic = useMusicControlsOptional();
-  const [chatVisited,setChatVisited]=useState(false),[wvsVisited,setWvsVisited]=useState(false);
-  useEffect(()=>{if(activeApp==='chat')setChatVisited(true);if(activeApp==='weverse')setWvsVisited(true);window.dispatchEvent(new CustomEvent('rabbit-app-visibility',{detail:activeApp}));},[activeApp]);
+  const [netflixVisited,setNetflixVisited]=useState(false);
+  useEffect(()=>{if(activeApp==="netflix")setNetflixVisited(true);},[activeApp]);
+  const [chatVisited,setChatVisited]=useState(false),[wvsVisited,setWvsVisited]=useState(false),[ytbVisited,setYtbVisited]=useState(false);
+  useEffect(()=>{if(activeApp==='chat')setChatVisited(true);if(activeApp==='weverse')setWvsVisited(true);if(activeApp==='ytb')setYtbVisited(true);window.dispatchEvent(new CustomEvent('rabbit-app-visibility',{detail:activeApp}));},[activeApp]);
   const [chatLiveToOpen, setChatLiveToOpen] = useState<string | null>(null);
   useEffect(() => {
     const open = (event: Event) => {
@@ -1372,6 +1435,53 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   );
   const [savedTheme, setSavedTheme] = useState<ThemeProfile>(() => initialThemeProfile ?? readInitialThemeProfile());
   const [draftTheme, setDraftTheme] = useState<ThemeProfile>(() => initialThemeProfile ?? readInitialThemeProfile());
+  const [systemNight, setSystemNight] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => setSystemNight(query.matches);
+    sync();
+    if (query.addEventListener) query.addEventListener("change", sync);
+    else query.addListener(sync);
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      if (query.removeEventListener) query.removeEventListener("change", sync);
+      else query.removeListener(sync);
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+  const appearancePreference = draftTheme.cssOverrides["--phone-appearance"] || "day";
+  const effectiveAppearance = appearancePreference === "night" || (appearancePreference === "system" && systemNight) ? "night" : "day";
+  const renderTheme = useMemo(() => resolveThemeAppearance(draftTheme, effectiveAppearance === "night"), [draftTheme, effectiveAppearance]);
+  lockAppearanceRef.current = effectiveAppearance === "night";
+  useEffect(() => {
+    if (!startupLocked) return;
+    const ref = resolvePhoneLockWallpaper(loadPhoneLock(), effectiveAppearance === "night");
+    let alive = true;
+    const request = ++lockRequestRef.current;
+    if (/^(data:|https?:|blob:)/i.test(ref)) setLockWallpaper(ref);
+    else if (ref) void import("@/lib/chat-asset-storage").then(({getChatImageFromIndexedDB})=>getChatImageFromIndexedDB(ref)).then(url=>{
+      if (alive && lockRequestRef.current === request) setLockWallpaper(url || "");
+    }).catch(()=>{if(alive && lockRequestRef.current===request)setLockWallpaper("");});
+    else setLockWallpaper("");
+    return () => { alive=false; };
+  }, [effectiveAppearance, startupLocked]);
+
+  // Mirror the effective phone theme to portal hosts outside the phone shell.
+  useEffect(() => {
+    const root = document.documentElement;
+    const previous = root.getAttribute("data-phone-appearance");
+    root.setAttribute("data-phone-appearance", effectiveAppearance);
+    syncGlobalChatAppearance(effectiveAppearance === "night");
+    return () => {
+      if (root.getAttribute("data-phone-appearance") !== effectiveAppearance) return;
+      if (previous === null) root.removeAttribute("data-phone-appearance");
+      else root.setAttribute("data-phone-appearance", previous);
+    };
+  }, [effectiveAppearance]);
+
+  useEffect(()=>{if(draftTheme.showDesktopRecents!==true){setShowRecents(false);setRecentApps([]);}},[draftTheme.showDesktopRecents]);
   useEffect(() => {
     activeAppRef.current = activeApp;
   }, [activeApp]);
@@ -1628,7 +1738,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   const foldersRef = useRef(folders);
   foldersRef.current = folders;
 
-  const activeIconSkins = useMemo(() => resolveActiveIconSkins(draftTheme), [draftTheme]);
+  const activeIconSkins = useMemo(() => resolveActiveIconSkins(renderTheme), [renderTheme]);
   const renderNoticeIcon = (notice: DesktopMessageNotice, className: string) => {
     const app = notice.app;
     const useAppIcon = app && app !== "chat" && app !== "phone";
@@ -1639,26 +1749,26 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     return <span className={`${className} chat-message-notice-avatar-fallback`} aria-hidden="true">{notice.title[0] || "消"}</span>;
   };
   const themeAssetKey = useMemo(() => collectThemeAssetIds(draftTheme).sort().join("|"), [draftTheme]);
-  const wallpaperDataUrl = draftTheme.wallpaperAssetId ? themeAssets[draftTheme.wallpaperAssetId] ?? null : null;
-  const fontDataUrl = draftTheme.fontAssetId ? themeAssets[draftTheme.fontAssetId] ?? null : null;
-  const dockSkinUrl = draftTheme.dockSkinAssetId ? themeAssets[draftTheme.dockSkinAssetId] ?? null : null;
-  const resolvedOutlineWidth = toCssPx(draftTheme.cssOverrides["--desktop-outline-width"], "1.5px");
-  const outlineOpacity = Number(draftTheme.cssOverrides["--desktop-outline-opacity"] || "1");
-  const { hex: outlineHex, alpha: borderBaseAlpha } = parseColorAlpha(draftTheme.globalBorderColor || "#000000");
+  const wallpaperDataUrl = renderTheme.wallpaperAssetId ? themeAssets[renderTheme.wallpaperAssetId] ?? null : null;
+  const fontDataUrl = renderTheme.fontAssetId ? themeAssets[renderTheme.fontAssetId] ?? null : null;
+  const dockSkinUrl = renderTheme.dockSkinAssetId ? themeAssets[renderTheme.dockSkinAssetId] ?? null : null;
+  const resolvedOutlineWidth = toCssPx(renderTheme.cssOverrides["--desktop-outline-width"], "1.5px");
+  const outlineOpacity = Number(renderTheme.cssOverrides["--desktop-outline-opacity"] || "1");
+  const { hex: outlineHex, alpha: borderBaseAlpha } = parseColorAlpha(renderTheme.globalBorderColor || "#000000");
   const resolvedOutlineColor = buildRgbaColor(
     outlineHex,
     borderBaseAlpha * Math.max(0, Math.min(1, Number.isFinite(outlineOpacity) ? outlineOpacity : 1))
   );
   const themeFontFamily = useMemo(() => {
-    const fallback = draftTheme.fontFamily || DEFAULT_FONT_FAMILY;
+    const fallback = renderTheme.fontFamily || DEFAULT_FONT_FAMILY;
     if (!fontDataUrl) {
       return fallback;
     }
     return `"AIVirtualPhoneUserFont", ${fallback}`;
-  }, [draftTheme.fontFamily, fontDataUrl]);
+  }, [renderTheme.fontFamily, fontDataUrl]);
   const cssOverrides = useMemo(
-    () => collectCssOverrides(draftTheme),
-    [draftTheme]
+    () => collectCssOverrides(renderTheme),
+    [renderTheme]
   );
   const iconEffect = cssOverrides["--desktop-icon-effect"] || "glass";
   const widgetEffect = cssOverrides["--desktop-widget-effect"] || "glass";
@@ -1667,14 +1777,14 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   const resolvedFontFamily = useMemo(() => {
     if (fontDataUrl || themeFontFamily.includes("PhoneAppleBuiltIn")) return themeFontFamily;
     // Check if globalCustomCSS contains --app-font-family
-    const cssText = draftTheme.globalCustomCSS || "";
+    const cssText = renderTheme.globalCustomCSS || "";
     const match = cssText.match(/--app-font-family\s*:\s*([^;}]+)/);
     if (match) return match[1].trim();
     // Check cssOverrides
     if (cssOverrides["--app-font-family"]) return cssOverrides["--app-font-family"];
     // Fallback to theme setting
     return themeFontFamily;
-  }, [draftTheme.globalCustomCSS, cssOverrides, fontDataUrl, themeFontFamily]);
+  }, [renderTheme.globalCustomCSS, cssOverrides, fontDataUrl, themeFontFamily]);
 
   // Auto-load Google Font for custom font names
   useEffect(() => {
@@ -1710,11 +1820,40 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   const themeOverridesCSS = useMemo(() => {
     const { "--app-font-family": _removed, ...restOverrides } = cssOverrides;
     const vars: string[] = [`  --app-font-family: ${resolvedFontFamily}, ${EMOJI_FONTS};`];
+    // Shared app surfaces switch live. App-specific palettes (Chat, Music, Calendar)
+    // remain scoped to their own containers. Saved explicit overrides take precedence.
+    if (effectiveAppearance === "night") {
+      const nightDefaults: Record<string,string> = {
+        "--c-header-bg":"#1e2024", "--c-page-body-bg":"#191b1e",
+        "--c-card":"#24272b", "--c-card-border":"#35383d",
+        "--c-panel":"#24272b", "--c-panel-border":"#383c42",
+        "--c-polaroid":"#292c30", "--c-polaroid-back":"#22252a",
+        "--c-text-title":"#e7e9ed", "--c-text":"#b7bbc3",
+        "--c-icon-active":"#dfe3e8", "--c-icon":"#969ca5",
+        "--c-input":"#2b2e34", "--c-input-border":"#3b3f45",
+        "--c-border":"#35383d", "--c-surface":"#24272b",
+        "--c-bg":"#191b1e", "--c-glass-bg":"rgba(36,39,43,.9)",
+        "--c-overlay":"rgba(0,0,0,.55)",
+        "--c-home-label":"#e9e9ed", "--c-home-text":"rgba(255,255,255,.92)",
+        "--c-home-sub":"rgba(255,255,255,.65)", "--c-home-card":"rgba(24,26,32,.75)",
+        "--c-home-border":"rgba(255,255,255,.12)", "--c-home-glass":"rgba(24,26,32,.3)"
+      };
+      for (const [key,value] of Object.entries(nightDefaults)) vars.push(`  ${key}: ${value};`);
+    }
+    const materialFill=glassMaterialFill(restOverrides,effectiveAppearance==="night");
+    if(materialFill)vars.push(`  --widget-glass-fill: ${materialFill};`);
+    // Extra clear-side control only when explicitly selected; positive saved blur stays unchanged.
+    const clearRaw=parseFloat(restOverrides["--widget-glass-clarity"]||"0");
+    if(Number.isFinite(clearRaw)&&clearRaw>0){
+      const clear=Math.max(0,Math.min(1,clearRaw/100));
+      vars.push(`  --widget-glass-haze-start: ${(.10*(1-.85*clear)).toFixed(3)};`);
+      vars.push(`  --widget-glass-haze-end: ${(.04*(1-.85*clear)).toFixed(3)};`);
+    }
     for (const [key, value] of Object.entries(restOverrides)) {
       if (key.startsWith("--") && value) vars.push(`  ${key}: ${value};`);
     }
     return `:root {\n${vars.join("\n")}\n}`;
-  }, [cssOverrides, resolvedFontFamily]);
+  }, [cssOverrides, resolvedFontFamily, effectiveAppearance]);
   const uploadedFontOverrideCSS = useMemo(() => {
     if (!fontDataUrl && !themeFontFamily.includes("PhoneAppleBuiltIn")) return "";
     const family = `${themeFontFamily}, ${EMOJI_FONTS}`;
@@ -1735,29 +1874,37 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
   const phoneThemeStyle = useMemo<CSSProperties>(() => {
     return {} as CSSProperties;
   }, []);
+  useEffect(()=>{
+    if(activeApp||showRecents||!desktopReady||draftTheme.showDesktopRecents!==true)return;
+    const frame=requestAnimationFrame(()=>{
+      const root=shellRef.current;
+      if(root&&!currentRecentApp.current)recentDesktopPreview.current=captureRecentPreview(root,true);
+    });
+    return()=>cancelAnimationFrame(frame);
+  },[activeApp,showRecents,desktopReady,draftTheme,themeAssets,layout,dock,currentPageIndex]);
   const wallpaperStyle = useMemo<CSSProperties>(() => {
     if (!wallpaperDataUrl) {
       return { backgroundColor: "#ffffff" };
     }
-    const whiteMaskAlpha = Number((1 - draftTheme.wallpaperOpacity).toFixed(3));
+    const whiteMaskAlpha = Number((1 - renderTheme.wallpaperOpacity).toFixed(3));
     return {
       backgroundColor: "#ffffff",
       backgroundImage: `linear-gradient(rgba(255, 255, 255, ${whiteMaskAlpha}), rgba(255, 255, 255, ${whiteMaskAlpha})), url("${wallpaperDataUrl}")`,
       opacity: 1,
-      filter: draftTheme.wallpaperBlur ? `blur(${draftTheme.wallpaperBlur}px)` : undefined,
+      filter: renderTheme.wallpaperBlur ? `blur(${renderTheme.wallpaperBlur}px)` : undefined,
       // blur 会向元素边界外采样、边界外无像素 → 边缘晕开变透。把壁纸层向四周外扩
       // 2×模糊半径，让晕开的边缘落到 .phone-shell 的 overflow:hidden 之外被裁掉，
       // 可视区内始终是实色（边缘不再模糊）。
-      inset: draftTheme.wallpaperBlur ? `${-2 * draftTheme.wallpaperBlur}px` : undefined,
-      backgroundSize: draftTheme.wallpaperScale !== 100 ? `${draftTheme.wallpaperScale}%` : "cover",
-      backgroundPosition: `${draftTheme.wallpaperX}% ${draftTheme.wallpaperY}%`
+      inset: renderTheme.wallpaperBlur ? `${-2 * renderTheme.wallpaperBlur}px` : undefined,
+      backgroundSize: renderTheme.wallpaperScale !== 100 ? `${renderTheme.wallpaperScale}%` : "cover",
+      backgroundPosition: `${renderTheme.wallpaperX}% ${renderTheme.wallpaperY}%`
     };
   }, [
-    draftTheme.wallpaperBlur,
-    draftTheme.wallpaperOpacity,
-    draftTheme.wallpaperScale,
-    draftTheme.wallpaperX,
-    draftTheme.wallpaperY,
+    renderTheme.wallpaperBlur,
+    renderTheme.wallpaperOpacity,
+    renderTheme.wallpaperScale,
+    renderTheme.wallpaperX,
+    renderTheme.wallpaperY,
     wallpaperDataUrl
   ]);
   useEffect(() => {
@@ -1790,7 +1937,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
           setFolders(sane.folders);
           const withWorldlineBase = ensureNativeWorldlineIcon(withQuestionBox.layout, hydratedWidgets, hydratedDock, sane.folders);
           const withNovel = ensureNativeNovelIcon(withWorldlineBase.layout, hydratedWidgets, hydratedDock, sane.folders);
-          const withWorldline = {layout:withNovel.layout,changed:withWorldlineBase.changed||withNovel.changed};
+          const withNetflix = ensureNativeNetflixIcon(withNovel.layout, hydratedWidgets, hydratedDock, sane.folders);
+          const withWorldline = {layout:withNetflix.layout,changed:withWorldlineBase.changed||withNovel.changed||withNetflix.changed};
           setLayout(withWorldline.layout);
           if (sane.changed || withSms.changed || withTwitter.changed || withPhone.changed || withTheqoo.changed || withQuestionBox.changed || withWorldline.changed) {
             writeDesktopFolders(sane.folders);
@@ -1817,7 +1965,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
           const withQuestionBox = ensureNativeQuestionBoxIcon(withTheqoo.layout, hydratedWidgets, hydratedDock, hydratedFolders);
           const withWorldlineBase = ensureNativeWorldlineIcon(withQuestionBox.layout, hydratedWidgets, hydratedDock, hydratedFolders);
           const withNovel = ensureNativeNovelIcon(withWorldlineBase.layout, hydratedWidgets, hydratedDock, hydratedFolders);
-          const withWorldline = {layout:withNovel.layout,changed:withWorldlineBase.changed||withNovel.changed};
+          const withNetflix = ensureNativeNetflixIcon(withNovel.layout, hydratedWidgets, hydratedDock, hydratedFolders);
+          const withWorldline = {layout:withNetflix.layout,changed:withWorldlineBase.changed||withNovel.changed||withNetflix.changed};
           setLayout(withWorldline.layout);
           kvSet(ICON_LAYOUT_STORAGE_KEY, JSON.stringify(withWorldline.layout));
           kvRemove(ICON_LAYOUT_STORAGE_KEY_V1);
@@ -2309,11 +2458,11 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
       node.id = id;
       node.setAttribute("data-source", "user-custom");
     }
-    const css = draftTheme.globalCustomCSS || "";
+    const css = renderTheme.globalCustomCSS || "";
     node.textContent = css;
     // Always re-append to ensure it's the LAST stylesheet in <head>
     document.head.appendChild(node);
-  }, [draftTheme.globalCustomCSS]);
+  }, [renderTheme.globalCustomCSS]);
 
   // Uploaded fonts are an explicit global override. Keep this after user CSS.
   useInsertionEffect(() => {
@@ -2540,7 +2689,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     const builtinIconId = iconId as IconId;
     const meta = ICONS[builtinIconId];
     if (builtinIconId === "resources") setResourcesInitialPage("main");
-    if (builtinIconId === "chat") setChatInitSessionId(null);
+    if (builtinIconId === "chat" && !recentApps.some(item=>item.id==="chat")) setChatInitSessionId(null);
     setActiveApp(builtinIconId);
   }
 
@@ -3677,6 +3826,11 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     };
   }
 
+  function mergeQuickAppearance(next: ThemeProfile): ThemeProfile {
+    if (effectiveAppearance !== "night") return next;
+    return {...draftTheme, nightAppearance: captureThemeAppearance(next)};
+  }
+
   async function applyTheme(nextTheme: ThemeProfile): Promise<void> {
     const grid = normalizeDesktopGrid(nextTheme.desktopGrid);
     if (grid.rows !== GRID_ROWS || grid.cols !== GRID_COLS) {
@@ -3973,11 +4127,11 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     };
   }, [
     activeApp,
-    draftTheme.wallpaperBlur,
-    draftTheme.wallpaperOpacity,
-    draftTheme.wallpaperScale,
-    draftTheme.wallpaperX,
-    draftTheme.wallpaperY,
+    renderTheme.wallpaperBlur,
+    renderTheme.wallpaperOpacity,
+    renderTheme.wallpaperScale,
+    renderTheme.wallpaperX,
+    renderTheme.wallpaperY,
     wallpaperDataUrl,
   ]);
 
@@ -4258,6 +4412,9 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     }
 
     if (activeApp === "weverse") return null;
+    if (activeApp === "ytb") {
+      return null;
+    }
     if (activeApp === "lysn") {
       return <LysnApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
     }
@@ -4316,6 +4473,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
       return <PhoneCalendarApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
     }
     if (activeApp === "novel") return <NovelApp onClose={() => setActiveApp(null)} onNotice={setNotice}/>;
+    if (activeApp === "netflix") return null;
     if (activeApp === "qa") {
       return (
         <ChatPluginPageBoundary page="工坊" onClose={() => setActiveApp(null)}>
@@ -4338,6 +4496,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     if (activeApp === "story") {
       return <StoryApp onClose={() => setActiveApp(null)} />;
     }
+
 
     if (activeApp === "browser") return <BrowserApp onClose={() => setActiveApp(null)} />;
 
@@ -4406,18 +4565,20 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
       >
         {/* User's global custom CSS is injected via useEffect into document.head */}
         <div className="phone-case">
-          <div className="phone-frame"><PhoneInspectionManager/><SocialNotificationRuntime/><ReversePhoneOverlay islandEnabled={!draftTheme.hideTopBar&&draftTheme.cssOverrides["--status-island-visibility"]!=="hidden"}/>
+          <div className="phone-frame"><PhoneInspectionManager/><SocialNotificationRuntime/><ReversePhoneOverlay islandEnabled={!draftTheme.hideTopBar&&renderTheme.cssOverrides["--status-island-visibility"]!=="hidden"}/>
             <div
               ref={shellRef}
               className={activeApp ? "phone-shell app-open-shell" : "phone-shell"}
               data-ui="phone-screen"
               data-active-app={activeApp || ""}
+              data-recents-enabled={draftTheme.showDesktopRecents===true?"true":"false"}
               data-app={activeApp || ""}
-              data-shadows={Number(draftTheme.cssOverrides["--desktop-global-shadow"] ?? (draftTheme.enableGlobalShadows ? "0.5" : "0")) > 0 ? "on" : "off"}
+              data-shadows={Number(renderTheme.cssOverrides["--desktop-global-shadow"] ?? (renderTheme.enableGlobalShadows ? "0.5" : "0")) > 0 ? "on" : "off"}
               data-icon-effect={iconEffect}
               data-widget-effect={widgetEffect}
+              data-phone-appearance={effectiveAppearance}
               data-glass-pass={glassPaintPass % 2}
-              data-borders={draftTheme.enableGlobalBorder ? "on" : "off"}
+              data-borders={renderTheme.enableGlobalBorder ? "on" : "off"}
               data-grid-hide-labels={normalizeDesktopGrid(draftTheme.desktopGrid).hideLabels ? "true" : "false"}
               data-grid-cols={normalizeDesktopGrid(draftTheme.desktopGrid).cols}
               data-grid-rows={normalizeDesktopGrid(draftTheme.desktopGrid).rows}
@@ -4428,21 +4589,21 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
               style={{
                 "--desktop-grid-cols": normalizeDesktopGrid(draftTheme.desktopGrid).cols,
                 "--desktop-grid-rows": normalizeDesktopGrid(draftTheme.desktopGrid).rows,
-                "--user-border-color": draftTheme.globalBorderColor,
+                "--user-border-color": renderTheme.globalBorderColor,
                 "--desktop-outline-color": resolvedOutlineColor,
-                "--custom-global-stroke": draftTheme.cssOverrides["--desktop-icon-stroke"] || "2.0",
+                "--custom-global-stroke": renderTheme.cssOverrides["--desktop-icon-stroke"] || "2.0",
                 "--desktop-outline-width": resolvedOutlineWidth,
-                "--desktop-outline-opacity": draftTheme.cssOverrides["--desktop-outline-opacity"] || "1",
-                "--desktop-shadow-strength": draftTheme.cssOverrides["--desktop-global-shadow"] ?? (draftTheme.enableGlobalShadows ? "0.5" : "0")
+                "--desktop-outline-opacity": renderTheme.cssOverrides["--desktop-outline-opacity"] || "1",
+                "--desktop-shadow-strength": renderTheme.cssOverrides["--desktop-global-shadow"] ?? (renderTheme.enableGlobalShadows ? "0.5" : "0")
               } as React.CSSProperties}
             >
-              {startupLocked && <div style={{position:"absolute",inset:0,zIndex:12000}}><PhoneLockScreen ready={true} wallpaper={initialLockWallpaper} onEnter={() => setStartupLocked(false)} /></div>}
+              {startupLocked && <div style={{position:"absolute",inset:0,zIndex:12000}}><PhoneLockScreen ready={true} wallpaper={lockWallpaper} startAsleep={lockStartsAsleep} onEnter={() => {++lockRequestRef.current;setStartupLocked(false);}} /></div>}
               <RelationshipSuggestionPrompt />
               <div className="phone-wallpaper" style={wallpaperStyle} />
 
               <header className="phone-status-bar">
-                <StatusClock />
-                {reverseVisitState && !draftTheme.hideTopBar && draftTheme.cssOverrides["--status-island-visibility"]!=="hidden" ? <ReversePhoneStatus/> : incomingCall || activePhoneCall || activeChatCall || (chatMessageNotice && !notificationMusic?.isPlaying) ? <button
+                <StatusClock onLock={requestPhoneLock} />
+                {reverseVisitState && !draftTheme.hideTopBar && renderTheme.cssOverrides["--status-island-visibility"]!=="hidden" ? <ReversePhoneStatus/> : incomingCall || activePhoneCall || activeChatCall || (chatMessageNotice && !notificationMusic?.isPlaying && !youtubeBackground) ? <button
                   type="button"
                   className={`status-island status-island-active${!incomingCall && !activePhoneCall && !activeChatCall && chatMessageNotice?.app !== "phone" ? " status-island-message" : ""}`}
                   aria-label={incomingCall ? `来电：${incomingCall.charName}` : activePhoneCall || activeChatCall ? "返回通话" : `新消息：${chatMessageNotice?.title}`}
@@ -4462,22 +4623,24 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
                       <span className="status-island-message-label">{chatMessageNotice.app === "chat" ? chatMessageNotice.title : `${chatMessageNotice.app === "sms" ? "短信" : chatMessageNotice.app === "lysn" ? "LYSN" : chatMessageNotice.title}新提示`}</span>
                     </span>
                     : null}
-                </button> : <MusicIsland onOpen={() => { setActiveApp("music"); musicOverlayControllerRef.current?.openFullPlayer(); }} />}
-                {chatMessageNotice && !incomingCall && (activePhoneCall || activeChatCall || reverseVisitState || notificationMusic?.isPlaying) ? <button className="status-message-pending" aria-label={chatMessageNotice.title} onClick={() => setNoticePhase("banner")}>●{(chatMessageNotice.count || 1) > 1 ? chatMessageNotice.count : ""}</button> : null}
+                </button> : <YoutubeBackground live={youtubeBackground} onOpen={() => {
+                  setActiveApp("ytb");
+                  if (youtubeBackground) window.setTimeout(() => window.dispatchEvent(new CustomEvent("youtube-open-stream", { detail: youtubeBackground.id })), 0);
+                }} fallback={<MusicIsland onOpen={() => { setActiveApp("music"); musicOverlayControllerRef.current?.openFullPlayer(); }} />} />}
+                {chatMessageNotice && !incomingCall && (activePhoneCall || activeChatCall || reverseVisitState || notificationMusic?.isPlaying || youtubeBackground) ? <button className="status-message-pending" aria-label={chatMessageNotice.title} onClick={() => setNoticePhase("banner")}>●{(chatMessageNotice.count || 1) > 1 ? chatMessageNotice.count : ""}</button> : null}
                 <div className="status-right" aria-hidden>
-                  <svg viewBox="0 0 72 51" className="status-signal" fill="currentColor">
-                    <path d="M11.6,41.9c0,1.4,0,2.8,0,4.3c0,2.3-1.4,3.7-3.6,3.8c-1.5,0.1-3,0.1-4.4,0c-1.9-0.1-3.2-1.2-3.4-3c-0.3-3.4-0.2-6.8,0-10.1c0.1-1.8,1.5-3,3.3-3.1c1.5-0.1,3-0.1,4.4,0c2.2,0.1,3.6,1.5,3.7,3.8C11.6,39,11.6,40.5,11.6,41.9z" />
-                    <path d="M31.7,36.9c0,2.8,0,5.7,0,8.5c0,3.5-1.1,4.6-4.5,4.6c-1.2,0-2.4,0-3.6,0c-2-0.1-3.4-1.5-3.4-3.4c-0.1-6.5-0.1-13,0-19.6c0-1.9,1.6-3.4,3.6-3.5c1.4-0.1,2.7,0,4.1,0c2.3,0.1,3.8,1.4,3.8,3.8C31.8,30.5,31.7,33.7,31.7,36.9z" />
-                    <path d="M40.4,30.3c0-5,0-10.1,0-15.1c0-3,1.2-4.2,4.2-4.2c1,0,2,0,3,0c2.9,0,4.2,1.4,4.2,4.2c0,9,0,17.9,0,26.9c0,1.4,0,2.7,0,4.1c0,2.3-1.4,3.8-3.7,3.8c-1.3,0-2.6,0-3.9,0c-2.5-0.1-3.8-1.3-3.8-3.9C40.4,40.9,40.4,35.6,40.4,30.3z" />
-                    <path d="M72,25.7c0,6.6,0,13.3,0,19.9c0,3.2-1.2,4.4-4.4,4.4c-1.1,0-2.3,0-3.4,0c-2.3-0.1-3.7-1.4-3.8-3.8c0-2.9,0-5.8,0-8.7c0-10.6,0-21.2,0-31.8c0-3.3,1.2-4.5,4.5-4.5c0.9,0,1.8,0,2.7,0c3.1,0,4.4,1.3,4.4,4.5C72,12.3,72,19,72,25.7z" />
+                  <svg viewBox="0 0 20 13" className="status-signal" fill="currentColor" aria-hidden="true">
+                    <rect x="0" y="8" width="3.5" height="5" rx="1"/>
+                    <rect x="5.3" y="5.5" width="3.5" height="7.5" rx="1"/>
+                    <rect x="10.6" y="2.7" width="3.5" height="10.3" rx="1"/>
+                    <rect x="15.9" y="0" width="3.5" height="13" rx="1" opacity=".28"/>
                   </svg>
-                  <svg viewBox="98 0 67 51" className="status-wifi" fill="currentColor">
-                    <path d="M134.6,0c9.8,0.1,20.4,4.8,29.2,13.7c1.6,1.6,1.6,2.1,0,3.8c-0.8,0.8-1.6,1.6-2.3,2.5c-1.1,1.3-2.1,1.2-3.3,0c-3.5-3.7-7.6-6.5-12.3-8.6c-13-5.6-28.3-2.7-38.7,7.3c-0.5,0.5-0.9,0.9-1.4,1.4c-1,1.1-2,1.1-3-0.1c-0.9-1.1-2-2-3-3.1c-0.9-0.9-0.9-1.8,0-2.8C107.7,5.4,119.9,0,134.6,0z" />
-                    <path d="M132.1,13.9c8.9,0.2,16.5,3.5,22.8,9.8c1.1,1.1,1.1,2.1,0,3.2c-0.9,0.9-1.8,1.9-2.7,2.8c-1.1,1.2-2,1.1-3.1,0c-3.9-3.9-8.6-6.3-14.1-6.9c-7.5-0.9-13.9,1.5-19.4,6.5c-1.9,1.8-2.1,1.8-3.9,0c-0.8-0.8-1.6-1.7-2.5-2.6c-1.1-1-1-2,0-3C115.5,17.5,123.1,14.1,132.1,13.9z" />
-                    <path d="M131.9,27.8c5.4,0.1,9.8,2,13.6,5.5c1.1,1,1.2,2,0.1,3c-0.9,0.9-1.9,1.8-2.7,2.8c-1.1,1.4-2.1,1.3-3.4,0.2c-3.6-3-7.7-3.7-12.1-1.9c-1.3,0.5-2.4,1.3-3.4,2.2c-0.9,0.8-1.8,0.9-2.6-0.1c-1.1-1.1-2.1-2.2-3.2-3.3c-0.9-1-0.8-1.8,0.1-2.8C122.2,29.8,126.8,27.9,131.9,27.8z" />
-                    <path d="M132,41.6c1.8,0,3.5,0.5,5,1.6c0.9,0.6,1.1,1.3,0.2,2.2c-1.5,1.5-2.9,2.9-4.4,4.4c-0.7,0.7-1.2,0.6-1.8,0c-1.5-1.6-2.9-3.1-4.4-4.6c-0.7-0.8-0.5-1.3,0.2-1.9C128.4,42.1,130.1,41.5,132,41.6z" />
+                  <svg viewBox="0 0 18 13" className="status-wifi" fill="currentColor" aria-hidden="true">
+                    <path d="M0 3.5a13.3 13.3 0 0 1 18 0l-2.1 2.3a10.1 10.1 0 0 0-13.8 0z"/>
+                    <path d="M3.4 7a8.3 8.3 0 0 1 11.2 0l-2.2 2.3a5.1 5.1 0 0 0-6.8 0z"/>
+                    <path d="M6.4 10.3a3.8 3.8 0 0 1 5.2 0L9 13z"/>
                   </svg>
-                  <svg viewBox="0 0 26 12" className="status-battery" fill="currentColor"><rect x="0.5" y="0.5" width="22" height="11" rx="2.6" fill="none" stroke="currentColor" strokeOpacity="0.42" strokeWidth="1"/><rect x="22.7" y="4" width="1.8" height="4" rx="0.7" opacity="0.42"/><rect x="2" y="2" width="14" height="8" rx="1.5"/></svg>
+                  <DeviceBatteryIndicator/>
                 </div>
               </header>
 
@@ -4611,7 +4774,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
               ) : null}
 
               {/* Incoming call bar — global overlay */}
-              {incomingCall && (islandExpanded || draftTheme.hideTopBar || draftTheme.cssOverrides["--status-island-visibility"]==="hidden") && (
+              {incomingCall && (islandExpanded || draftTheme.hideTopBar || renderTheme.cssOverrides["--status-island-visibility"]==="hidden") && (
                 <div className="incoming-call-bar">
                   <div className="incoming-call-bar-info">
                     {incomingCall.charAvatar ? (
@@ -4711,7 +4874,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
                   className="chat-message-notice-bar"
                   data-phase={noticePhase}
                   data-notice-app={chatMessageNotice.app}
-                  data-no-island={draftTheme.hideTopBar || draftTheme.cssOverrides["--status-island-visibility"] === "hidden" ? "true" : undefined}
+                  data-no-island={draftTheme.hideTopBar || renderTheme.cssOverrides["--status-island-visibility"] === "hidden" ? "true" : undefined}
                   style={{
                     transform: noticeDragY ? `translateY(${noticeDragY}px)` : undefined,
                     opacity: noticeDragY < 0 ? Math.max(0, 1 + noticeDragY / 160) : 1,
@@ -4739,8 +4902,9 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
               {/* Music custom CSS — injected at shell level so it persists across apps */}
               {musicCustomCss && <style dangerouslySetInnerHTML={{ __html: musicCustomCss }} />}
 
-              {(draftTheme.hideTopBar||draftTheme.cssOverrides["--status-island-visibility"]==="hidden")&&(activePhoneCall||activeChatCall)&&<button className="floating-call-status" onClick={()=>{if(activePhoneCall)setActiveApp('phone');else if(activeChatCall)openChatSessionFromNotice(activeChatCall.sessionId);}}>☎ {activePhoneCall?"电话通话中":"Chat 通话中"} · 点击返回</button>}
-              <LiveBackgroundWindows onOpen={(app,id)=>{setActiveApp(app);window.setTimeout(()=>window.dispatchEvent(new CustomEvent("wvs-open-live",{detail:id})),60);}}/>
+              {(draftTheme.hideTopBar||renderTheme.cssOverrides["--status-island-visibility"]==="hidden")&&(activePhoneCall||activeChatCall)&&<button className="floating-call-status" onClick={()=>{if(activePhoneCall)setActiveApp('phone');else if(activeChatCall)openChatSessionFromNotice(activeChatCall.sessionId);}}>☎ {activePhoneCall?"电话通话中":"Chat 通话中"} · 点击返回</button>}
+              <NetflixPauseBubble visible={activeApp!=="netflix"} onOpen={()=>setActiveApp("netflix")}/>
+              <LiveBackgroundWindows youtube={youtubeBackground} showYoutube={draftTheme.hideTopBar||renderTheme.cssOverrides["--status-island-visibility"]==="hidden"} activeApp={activeApp} onOpen={(app,id)=>{setActiveApp(app);window.setTimeout(()=>window.dispatchEvent(new CustomEvent(app==='ytb'?'youtube-open-stream':'wvs-open-live',{detail:id})),60);}}/>
               {/* Music overlays are isolated so playback progress does not rerender the desktop shell. */}
               <MusicShellOverlays
                 activeApp={activeApp}
@@ -5010,7 +5174,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
                   </>
                 ) : (
                   <>
-                    <section className="phone-app-pane" style={activeApp === "chat" || activeApp === "weverse" || activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" || activeApp === "theqoo" || activeApp === toCustomAppIconId("theqoo.float.forum") ? { display: "none" } : undefined}>
+                    <section className="phone-app-pane" style={activeApp === "chat" || activeApp === "weverse" || activeApp === "ytb" || activeApp === "netflix" || activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" || activeApp === "theqoo" || activeApp === toCustomAppIconId("theqoo.float.forum") ? { display: "none" } : undefined}>
                       {renderAppBody()}
                     </section>
                     {/* DwellingApp stays mounted while generating — auto-unmounts when idle */}
@@ -5026,6 +5190,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
                   </>
                 )}
                 {(chatVisited||activeApp==="chat")&&<section className="phone-app-pane" style={activeApp!=="chat"?{display:"none"}:undefined}><PhoneChatApp onClose={()=>{setActiveApp(null);setActiveChatSession(null);setChatInitSessionId(null);}} initialSessionId={chatInitSessionId} onSessionChange={setActiveChatSession}/></section>}
+                {(netflixVisited||activeApp==="netflix")&&<section className="phone-app-pane" style={activeApp!=="netflix"?{display:"none"}:undefined}><NetflixApp visible={activeApp==="netflix"} onClose={()=>setActiveApp(null)}/></section>}
+                {(ytbVisited||activeApp==="ytb")&&<section className="phone-app-pane" style={activeApp!=="ytb"?{display:"none"}:undefined}><YtbApp visible={activeApp==="ytb"} onClose={()=>setActiveApp(null)} onNotice={setNotice}/></section>}
                 {(wvsVisited||activeApp==="weverse")&&<section className="phone-app-pane" style={activeApp!=="weverse"?{display:"none"}:undefined}><WeverseApp visible={activeApp==="weverse"} onClose={()=>setActiveApp(null)} onNotice={setNotice}/></section>}
                 {xiaohongshuMounted && (
                   <section className="phone-app-pane" style={activeApp !== "xiaohongshu" ? { display: "none" } : undefined}>
@@ -5175,6 +5341,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
                   })}
                 </footer>
               ) : null}
+              {draftTheme.showDesktopRecents===true&&!editMode&&<DesktopHomeBar lift={draftTheme.desktopHomeBarLift??0} onHome={()=>{setShowRecents(false);setActiveApp(null);}} onRecents={openRecents}/>}
+              {showRecents&&draftTheme.showDesktopRecents===true&&<DesktopRecents openingAppId={activeApp??undefined} background={recentDesktopPreview.current} backgroundStyle={wallpaperStyle} apps={recentApps.filter(item=>!!getDesktopIconMeta(item.id as DesktopIconId))} label={id=>getDesktopIconMeta(id as DesktopIconId)?.label||id} renderIcon={id=>{const iconId=id as DesktopIconId;const icon=getDesktopIconMeta(iconId);if(!icon)return null;const skin=activeIconSkins[iconId];const url=(skin?themeAssets[skin]:null)||(icon.customApp&&customAppIconStyles[icon.customApp.id]!=="global"?icon.customApp.iconDataUrl:null);return <span className="recent-icon icon-glyph-box" style={{"--icon-tone":icon.tone} as CSSProperties}>{url?<span className="icon-skin-layer" style={{backgroundImage:`url("${url}")`}}/>:icon.customApp?<CustomAppGlyph seed={icon.label} className="icon-glyph"/>:<IconGlyph id={iconId as IconId} className="icon-glyph"/>}</span>;}} onClose={()=>setShowRecents(false)} onClear={()=>{setRecentApps([]);setShowRecents(false);}} onRemove={id=>setRecentApps(items=>items.filter(item=>item.id!==id))} onOpen={item=>{setShowRecents(false);const id=item.id as DesktopIconId;if(customAppIdFromIconId(id))openApp(id);else setActiveApp(id);}}/>}
               <DebugPromptPanel />
               <QuickActionFloat />
               <ErrorDiagnosticsFloat />
@@ -5285,9 +5453,9 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
               )}
               {showDesktopCustomizer && (
                 <DesktopCustomizer
-                  draft={draftTheme}
-                  onDraftChange={setDraftTheme}
-                  onApply={applyTheme}
+                  draft={renderTheme}
+                  onDraftChange={next=>setDraftTheme(mergeQuickAppearance(next))}
+                  onApply={next=>void applyTheme(mergeQuickAppearance(next))}
                   onClose={() => setShowDesktopCustomizer(false)}
                 />
               )}
@@ -5404,3 +5572,5 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets, initialL
     </>
   );
 }
+
+

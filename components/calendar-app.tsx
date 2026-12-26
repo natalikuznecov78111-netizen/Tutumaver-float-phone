@@ -7,6 +7,7 @@ import { useGenerationFeedback } from "@/components/generation-feedback";
 import { PendingCalendarEvents } from "./calendar/pending-events";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usePhoneAppearance } from "@/lib/use-phone-appearance";
 import { Bot, Check, ChevronLeft, HeartPulse, Plus, Trash2, Wand2, X } from "lucide-react";
 import { Avatar } from "./ui/primitives";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
@@ -150,6 +151,8 @@ export function PhoneCalendarApp({
   const [detailKey, setDetailKey] = useState(0);
   const [ownerPlans, setOwnerPlans] = useState<CalendarWeekPlan[]>([]);
   const [config, setConfig] = useState(() => loadCalendarConfig());
+  const phoneAppearance = usePhoneAppearance();
+  const effectiveCalendarTheme = phoneAppearance === "night" ? "dark" : config.theme;
   const [menstrualConfig, setMenstrualConfig] = useState(() => loadMenstrualConfig());
   const [menstrualRecords, setMenstrualRecords] = useState<MenstrualRecord[]>(() => loadMenstrualRecords());
   const [showThemePanel, setShowThemePanel] = useState(false);
@@ -407,7 +410,7 @@ export function PhoneCalendarApp({
     if (editingItem.sharedGroupId && dayCount === 1) {
       const saved = loadOwnerCalendarPlans(selectedOwner.ownerType, selectedOwner.ownerId)
         .flatMap(plan => plan.items).find(item => item.id === editingItem.id);
-      if (saved) updateLinkedCalendarScheduleItem(editingItem.sharedGroupId, saved);
+      if (saved) updateLinkedCalendarScheduleItem(editingItem.sharedGroupId, saved, selectedOwner.ownerId);
     }
     setEditingItem(null);
     refreshPlans();
@@ -450,7 +453,7 @@ export function PhoneCalendarApp({
       return;
     }
     refreshPlans();
-    onNotice?.(result.generatedCount || result.pendingCount
+    onNotice?.(result.batchNotice ? result.batchNotice+`已添加 ${result.generatedCount||0} 条，另有 ${result.pendingCount||0} 条待调整。` : result.generatedCount || result.pendingCount
       ? `已添加 ${result.generatedCount} 条，另有 ${result.pendingCount||0} 条待调整`
       : "AI 本次没有生成值得记录的日程（0 条）");
     } catch(error) { onNotice(`生成失败：${error instanceof Error ? error.message : String(error)}`); }
@@ -647,7 +650,7 @@ export function PhoneCalendarApp({
   };
 
   return (
-    <div className="calendar-app-shell" data-calendar-theme={config.theme}>
+    <div className="calendar-app-shell" data-calendar-theme={effectiveCalendarTheme}>
       {generationFeedback}
       {appliedCalendarCss && <SessionCustomCSS css={appliedCalendarCss} scope=".calendar-app-shell" />}
       <div className="calendar-app">
@@ -772,8 +775,11 @@ export function PhoneCalendarApp({
                   key={theme.id}
                   type="button"
                   className="calendar-theme-option"
-                  data-active={config.theme === theme.id ? "true" : undefined}
+                  data-active={effectiveCalendarTheme === theme.id ? "true" : undefined}
+                  disabled={phoneAppearance === "night"}
+                  title={phoneAppearance === "night" ? "当前跟随全局夜间模式，日间恢复原主题" : undefined}
                   onClick={() => {
+                    if (phoneAppearance === "night") return;
                     const nextConfig = { ...config, theme: theme.id };
                     setConfig(nextConfig);
                     saveCalendarConfig(nextConfig);
@@ -1064,13 +1070,14 @@ export function PhoneCalendarApp({
               </div>
             </div>
             <div className="calendar-generate-section"><label className="calendar-generate-label" htmlFor="calendar-generation-extra">本次生成要求（可选）</label><textarea id="calendar-generation-extra" className="ui-input" rows={3} maxLength={3000} value={generationPrompt} onChange={e=>setGenerationPrompt(e.target.value)} placeholder="想补充的工作、企划或私人安排…"/></div>
+            {generationCharacterIds.length === 1 && <small className="calendar-generate-hint">可按已有关系生成共同事项，自动关联实际参与角色；冲突事项进入待调整。</small>}
             {generationCharacterIds.length > 1 ? <div className="calendar-generate-section">
               <span className="calendar-generate-label">生成方式</span>
               <div className="calendar-generate-mode-row">
                 <button type="button" data-active={generationMode === "separate" ? "true" : undefined} onClick={() => { setGenerationMode("separate"); setGenerationSharedPairs([]); }}>各自安排</button>
                 <button type="button" data-active={generationMode === "together" ? "true" : undefined} onClick={() => setGenerationMode("together")}>一起考虑</button>
               </div>
-              {generationMode === "together" ? <div className="calendar-generate-pairs"><span>可选共同参与（默认不安排共同日程）</span>{generationCharacterIds.flatMap((id, i) => generationCharacterIds.slice(i + 1).map(otherId => {
+              {generationMode === "together" ? <div className="calendar-generate-pairs"><span>可选共同参与（按关系与时间安排，不强制生成）</span>{generationCharacterIds.length > 2 && <label><input type="checkbox" checked={generationSharedPairs.some(p => p.length === generationCharacterIds.length)} onChange={e => setGenerationSharedPairs(prev => e.target.checked ? [...prev.filter(p => p.length !== generationCharacterIds.length), [...generationCharacterIds].sort()] : prev.filter(p => p.length !== generationCharacterIds.length))}/>所选角色共同参与</label>}{generationCharacterIds.flatMap((id, i) => generationCharacterIds.slice(i + 1).map(otherId => {
                 const pair = [id, otherId].sort(); const active = generationSharedPairs.some(entry => entry.length === 2 && pair.every(value => entry.includes(value)));
                 return <label key={`${pair[0]}-${pair[1]}`}><input type="checkbox" checked={active} onChange={() => setGenerationSharedPairs(prev => active ? prev.filter(entry => !(entry.length === 2 && pair.every(value => entry.includes(value)))) : [...prev, pair])} />{owners.find(owner => (owner.ownerType==="user"?"user:self":owner.ownerId) === id)?.name} + {owners.find(owner => (owner.ownerType==="user"?"user:self":owner.ownerId) === otherId)?.name}</label>;
               }))}</div> : null}
@@ -1137,3 +1144,5 @@ export function PhoneCalendarApp({
     </div>
   );
 }
+
+

@@ -163,3 +163,24 @@
 .settings .toggleRow input[type=checkbox]::after{content:"";position:absolute;left:2px;top:2px;width:23px;height:23px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0002;transition:transform .18s ease}
 .settings .toggleRow input[type=checkbox]:checked{background:#34c759!important}
 .settings .toggleRow input[type=checkbox]:checked::after{transform:translateX(19px)}
+
+/* LAB: classic SMS night palette, preserving blue outgoing messages and matching tails. */
+:global([data-phone-appearance="night"]) .app{--ink:#ededf0;--sms-other:#333336;--sms-night-bg:#18181a;--sms-night-card:#242427;--sms-night-field:#303034;--sms-night-line:#414146;--sms-night-sub:#aaaab1;background:var(--sms-night-bg);color:var(--ink);color-scheme:dark}
+:global([data-phone-appearance="night"]) .app :is(.listHeader,.listDock,.conversation,.chatHeader,.composer){background:var(--sms-night-bg);color:var(--ink);border-color:var(--sms-night-line)}
+:global([data-phone-appearance="night"]) .app .conversation{--sms-other:#333336}
+:global([data-phone-appearance="night"]) .app :is(.popover,.contextPanel,.contactPanel,.recipientSheet,.senderCard,.senderCard footer button,.recipientList section>button,.card,.number,.emojiTray,.messageSelectionBar){background:var(--sms-night-card);color:var(--ink);border-color:var(--sms-night-line)}
+:global([data-phone-appearance="night"]) .app :is(.search,.composeButton,.deleteDock,.composer input,.round,.contextPanel textarea,.recipientSearch,.recipientSheet header button,.senderCard select,.form select,.settings select,.settings input:not([type=checkbox]),.details input,.emojiAdd input,.secondary){background:var(--sms-night-field);color:var(--ink);border-color:var(--sms-night-line)}
+:global([data-phone-appearance="night"]) .app .chatHeader .personName{color:var(--ink)}
+:global([data-phone-appearance="night"]) .app .theirs .bubble{background:var(--sms-other);color:var(--ink)}
+:global([data-phone-appearance="night"]) .app .theirs.tail .bubble::after{background:var(--sms-other)}
+:global([data-phone-appearance="night"]) .app :is(.translation,.message:has(.reactions) .translation,.typing,.contextPanel>button,.contextEditor h3,.contextEditor label,.contactPanel h3,.contactPanel label,.recipientSearch input){color:var(--ink)}
+:global([data-phone-appearance="night"]) .app :is(.preview,.threadTop time,.timestamp,.empty,.chatEmpty,.settings p,.senderCard p,.senderCard small,.recipientList h3,.form label,.settings label,.details label:not(.upload)){color:var(--sms-night-sub)}
+:global([data-phone-appearance="night"]) .app .toggleRow{background:var(--sms-night-card)!important;color:var(--ink)!important}
+:global([data-phone-appearance="night"]) .app :is(.contextPanel .redOption,.contextPanel .redOption svg,.messageSelectionBar .redOption){color:#ff6961}
+:global([data-phone-appearance="night"]) .app .composer .round:last-child{background:transparent;color:#409cff}
+
+/* LAB 015: secondary screen contrast. */
+
+:global([data-phone-appearance="night"]) .app .conversation{background-color:var(--sms-night-bg)}
+:global([data-phone-appearance="night"]) .app :is(.contextActions button,.contextPanel .cancelOption,.number){background:var(--sms-night-field);color:var(--ink)}
+:global([data-phone-appearance="night"]) .app :is(.person,.chatHeader .glass,.contextPanel>button svg,.contextEditor textarea,.contactPanel input,.messageSelectionBar){color:var(--ink)}

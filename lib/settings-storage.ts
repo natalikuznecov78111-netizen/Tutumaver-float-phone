@@ -1155,6 +1155,11 @@ export function resolveBinding(
     if (appId && config.appDefaults?.[appId]) applySlot(config.appDefaults[appId]!, false);
     if (!isolatedBrowser && charBinding) applySlot(charBinding.defaults);
 
+    // Whole-phone books apply only to non-browser phone generation.
+    if (appId === "checkphone" && config.appDefaults?.checkphone?.worldBookIds?.length) {
+        resolved.worldBookIds = [...config.appDefaults.checkphone.worldBookIds];
+    }
+
     // 角色的专属 APP 覆盖是最精确的一层，优先级最高。
     if (appId && charBinding?.appOverrides[appId]) {
         applySlot(charBinding.appOverrides[appId]!, false);

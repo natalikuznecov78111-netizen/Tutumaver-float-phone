@@ -2,7 +2,7 @@ import type { ChatSession } from "./chat-storage";
 import { loadCharacters } from "./character-storage";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "./settings-storage";
 import { simpleLLMCall } from "./api-helpers";
-import { loadMemoryEntries, saveMemoryEntry, incrementEventCounter } from "./memory-storage";
+import { loadMemoryEntries, saveMemoryEntry, incrementEventCounter, loadMemoryConfig } from "./memory-storage";
 import type { MemoryEntry } from "./memory-types";
 import { archiveChatOfflineScene, assertChatOfflineSceneUnchanged, ensureChatOfflineScene, loadChatOfflineSceneState, loadChatOfflineTurns, updateChatOfflineArchive, type ChatOfflineScene, type ChatOfflineArchive, type ChatOfflineTurn } from "./chat-offline-storage";
 
@@ -62,7 +62,7 @@ async function summarizeOfflineTurns(session: ChatSession, turns: ChatOfflineTur
         const result = await simpleLLMCall(api, [
             { role: "system", content: system },
             { role: "user", content: JSON.stringify(data) },
-        ], {
+        ], {appId:"memory",
             temperature: 0.25,
             max_tokens: maxTokens,
             signal,
@@ -166,7 +166,7 @@ export async function saveChatOfflineScene(session: ChatSession, draft: OfflineS
     assertChatOfflineSceneUnchanged(session.id, draft.scene.id, draft.fingerprint);
     archiveChatOfflineScene(archive, draft.fingerprint);
     // Count one reviewed scene; no extra API request during archive save.
-    try { for (const id of session.isGroup ? archive.participantIds || [] : [session.contactId]) incrementEventCounter(id); } catch { /* archive is already saved */ }
+    try { if (loadMemoryConfig().shortTermAllowedSources?.chat !== false) for (const id of session.isGroup ? archive.participantIds || [] : [session.contactId]) incrementEventCounter(id); } catch { /* archive is already saved */ }
 }
 export async function editChatOfflineArchive(session: ChatSession, archive: ChatOfflineArchive, title: string, summary: string, start: string, end?: string, participantIds?: string[]): Promise<void> {
     if (archive.sessionId !== session.id || archive.characterId !== session.contactId) throw new Error("归档与联系人不一致。");
@@ -181,3 +181,4 @@ export async function editChatOfflineArchive(session: ChatSession, archive: Chat
     if (archive.memoryTarget !== "short_term") await writeMemory(session, next);
     updateChatOfflineArchive(session.id, next);
 }
+

@@ -1,0 +1,3 @@
+export type RawDialogueRow = {id?:string;timestamp?:string;sender:string;isUser:boolean;original:string;translated?:string};
+export type RawMemoryProjection = {id:string;timestamp:string;content:string;shared?:boolean;sourceKeys?:string[];dialogue?:RawDialogueRow;dialogueRows?:RawDialogueRow[];memoryEventGroup?:string;memoryCountGroup?:string;memoryStream?:string;memorySide?:string;memoryUnits?:number;rawVersion?:string};
+export function dialogueUnits(rows:readonly RawDialogueRow[]):number{let last:boolean|undefined;let n=0;for(const row of rows){if(last!==row.isUser){n++;last=row.isUser;}}return Math.max(1,n);}

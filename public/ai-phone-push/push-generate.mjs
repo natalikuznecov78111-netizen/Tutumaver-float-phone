@@ -289,8 +289,8 @@ Deno.serve(async (req: Request) => {
     headers: { ...restHeaders, ...(init?.headers ?? {}) },
   });
 
-  const secretResponse = await rest("push_server_config?id=eq.main&select=cron_secret,payload_key,site_origin&limit=1");
-  const secretRows = secretResponse.ok ? await secretResponse.json() as { cron_secret?: string | null; payload_key?: string | null; site_origin?: string | null }[] : [];
+  const secretResponse = await rest("push_server_config?id=eq.main&select=cron_secret,payload_key,site_origin,offline_enabled&limit=1");
+  const secretRows = secretResponse.ok ? await secretResponse.json() as { offline_enabled?: boolean; cron_secret?: string | null; payload_key?: string | null; site_origin?: string | null }[] : [];
   const cronSecret = secretRows[0]?.cron_secret || "";
   const payloadKey = secretRows[0]?.payload_key || "";
   const siteOrigin = secretRows[0]?.site_origin || "";
@@ -298,6 +298,7 @@ Deno.serve(async (req: Request) => {
     return new Response("forbidden", { status: 403 });
   }
 
+  if (secretRows[0]?.offline_enabled !== true) return new Response("disabled", { status: 200 });
   const claim = await rest(`push_jobs?id=eq.${encodeURIComponent(jobId)}&status=eq.pending&kind=in.(followup,reply_bailout,timed_task)`, {
     method: "PATCH",
     headers: { Prefer: "return=representation" },
@@ -328,22 +329,27 @@ Deno.serve(async (req: Request) => {
     }
     const payload = JSON.parse(await decryptPayload(job.payload, payloadKey)) as JobPayload;
 
-    if (subs.length === 0) {
-      await finish("done", "no_subscription");
-      return;
-    }
-
     // 硬闸：每账号每天最多 50 条服务端兜底生成，超出只存任务记录不烧 token。
     const dayStart = `${new Date().toISOString().slice(0, 10)}T00:00:00Z`;
     const capResponse = await rest(
       `push_outbox?user_id=eq.${encodeURIComponent(job.user_id)}&created_at=gte.${encodeURIComponent(dayStart)}&meta->>pushGenerated=eq.true&select=id&limit=${DAILY_GENERATION_CAP + 1}`,
     );
-    const todayRows = capResponse.ok ? await capResponse.json() as unknown[] : [];
+    if (!capResponse.ok) throw new Error("daily cap check failed");
+    const todayRows = await capResponse.json() as unknown[];
     if (todayRows.length >= DAILY_GENERATION_CAP) {
       await finish("done", `daily cap (${DAILY_GENERATION_CAP}) reached`);
       return;
     }
 
+    const stillEnabled = async () => {
+      const res = await rest("push_server_config?id=eq.main&select=offline_enabled&limit=1");
+      if (!res.ok) throw new Error("offline status unavailable");
+      return (await res.json())[0]?.offline_enabled === true;
+    };
+    if (!await stillEnabled()) {
+      await finish("done", "disabled");
+      return;
+    }
     await progress("llm request started");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 300_000);
@@ -420,91 +426,104 @@ Deno.serve(async (req: Request) => {
     }
     await progress("outbox written, pushing");
 
-    const vapidResponse = await rest("push_server_config?id=eq.main&select=vapid_public_key,vapid_private_key&limit=1");
-    const vapidRows = vapidResponse.ok ? await vapidResponse.json() as { vapid_public_key: string; vapid_private_key: string }[] : [];
-    const vapidRow = vapidRows[0];
     let pushed = 0;
     const pushErrors: string[] = [];
-    // 安卓壳（FloatShell App）的合成订阅（endpoint 以 shell: 开头）不走 Web Push，
-    // 改由 Supabase Realtime 广播送达壳内长连接。
-    const webSubs = subs.filter(sub => !sub.endpoint.startsWith("shell:"));
-    const hasShellSub = webSubs.length < subs.length;
-    const vapid = vapidRow
-      ? { publicKey: vapidRow.vapid_public_key, privateKey: vapidRow.vapid_private_key, subject: siteOrigin || "mailto:push@ai-phone.local" }
-      : null;
-    if (!vapid && webSubs.length > 0) pushErrors.push("no vapid config");
-    const title = payload.notify?.title || "小手机";
-    const callSessionId = typeof payload.merge?.sessionId === "string" ? payload.merge.sessionId : "";
-    // 来电：单条推送（不分段），点开带 ring 参数直达振铃；正文照常进 outbox
-    const targetUrl = deliverAsCall && callSessionId
-      ? `/?ring=${encodeURIComponent(callSessionId)}&rt=${Date.now()}`
-      : (payload.notify?.url || "/");
-    let parts = deliverAsCall
-      ? ["来电话了…"]
-      : splitResponseForPushPreview(rawText).slice(0, 6);
-    if (parts.length === 0) parts = ["发来一条消息"];
+    // 通知只在落库后尝试，失败时保留消息和后续预约。
+    try {
+      const response = await rest(
+        `push_subscriptions?user_id=eq.${encodeURIComponent(job.user_id)}&select=endpoint,p256dh,auth`,
+      );
+      if (!response.ok) throw new Error("subscription lookup failed");
+      const subs = await response.json() as SubscriptionRow[];
+      if (subs.length) {
+        const vapidResponse = await rest("push_server_config?id=eq.main&select=vapid_public_key,vapid_private_key&limit=1");
+        const vapidRows = vapidResponse.ok ? await vapidResponse.json() as { vapid_public_key: string; vapid_private_key: string }[] : [];
+        const vapidRow = vapidRows[0];
+        // 安卓壳（FloatShell App）的合成订阅（endpoint 以 shell: 开头）不走 Web Push，
+        // 改由 Supabase Realtime 广播送达壳内长连接。
+        const webSubs = subs.filter(sub => !sub.endpoint.startsWith("shell:"));
+        const hasShellSub = webSubs.length < subs.length;
+        const vapid = vapidRow
+          ? { publicKey: vapidRow.vapid_public_key, privateKey: vapidRow.vapid_private_key, subject: siteOrigin || "mailto:push@ai-phone.local" }
+          : null;
+        if (!vapid && webSubs.length > 0) pushErrors.push("no vapid config");
+        const title = payload.notify?.title || "小手机";
+        const callSessionId = typeof payload.merge?.sessionId === "string" ? payload.merge.sessionId : "";
+        // 来电：单条推送（不分段），点开带 ring 参数直达振铃；正文照常进 outbox
+        const targetUrl = deliverAsCall && callSessionId
+          ? `/?ring=${encodeURIComponent(callSessionId)}&rt=${Date.now()}`
+          : (payload.notify?.url || "/");
+        let parts = deliverAsCall
+          ? ["来电话了…"]
+          : splitResponseForPushPreview(rawText).slice(0, 6);
+        if (parts.length === 0) parts = ["发来一条消息"];
 
-    for (let index = 0; index < parts.length; index += 1) {
-      if (index > 0) await sleep(500);
-      const partBody = parts[index].slice(0, 80);
-      const message = JSON.stringify({
-        type: deliverAsCall ? "incoming_call" : "chat_outbox",
-        title: deliverAsCall ? `📞 ${title}` : title,
-        body: partBody,
-        tag: `${job.id}-${index}`,
-        url: targetUrl,
-        ...(deliverAsCall ? { sessionId: callSessionId, callTs: Date.now() } : {}),
-      });
-      if (vapid) {
-        for (const sub of webSubs) {
-          try {
-            const status = await sendWebPushRaw(sub, message, vapid, 3600);
-            if (status === 404 || status === 410) {
-              await rest(`push_subscriptions?endpoint=eq.${encodeURIComponent(sub.endpoint)}`, { method: "DELETE" }).catch(() => undefined);
-            } else if (status >= 400) {
-              pushErrors.push(`http ${status}`);
-            } else {
-              pushed += 1;
-            }
-          } catch (err) {
-            pushErrors.push((err instanceof Error ? err.message : String(err)).slice(0, 80));
-          }
-        }
-      }
-      if (hasShellSub) {
-        try {
-          const response = await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
-            method: "POST",
-            headers: restHeaders,
-            body: JSON.stringify({
-              messages: [{
-                topic: `shellpush:${job.user_id}`,
-                event: "notify",
-                payload: {
-                  title: deliverAsCall ? `📞 ${title}` : title,
-                  body: partBody,
-                  url: targetUrl,
-                  // 老壳不认识这些字段 → 照常显示普通通知，自然向下兼容
-                  ...(deliverAsCall ? { kind: "call", characterName: title, sessionId: callSessionId, callTs: Date.now() } : {}),
-                },
-              }],
-            }),
+        for (let index = 0; index < parts.length; index += 1) {
+          if (index > 0) await sleep(500);
+          const partBody = parts[index].slice(0, 80);
+          const message = JSON.stringify({
+            type: deliverAsCall ? "incoming_call" : "chat_outbox",
+            title: deliverAsCall ? `📞 ${title}` : title,
+            body: partBody,
+            tag: `${job.id}-${index}`,
+            url: targetUrl,
+            ...(deliverAsCall ? { sessionId: callSessionId, callTs: Date.now() } : {}),
           });
-          await response.text().catch(() => undefined);
-          if (response.ok) pushed += 1;
-          else pushErrors.push(`shell http ${response.status}`);
-        } catch (err) {
-          pushErrors.push(`shell ${(err instanceof Error ? err.message : String(err)).slice(0, 60)}`);
+          if (vapid) {
+            for (const sub of webSubs) {
+              try {
+                const status = await sendWebPushRaw(sub, message, vapid, 3600);
+                if (status === 404 || status === 410) {
+                  await rest(`push_subscriptions?endpoint=eq.${encodeURIComponent(sub.endpoint)}`, { method: "DELETE" }).catch(() => undefined);
+                } else if (status >= 400) {
+                  pushErrors.push(`http ${status}`);
+                } else {
+                  pushed += 1;
+                }
+              } catch (err) {
+                pushErrors.push((err instanceof Error ? err.message : String(err)).slice(0, 80));
+              }
+            }
+          }
+          if (hasShellSub) {
+            try {
+              const response = await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
+                method: "POST",
+                headers: restHeaders,
+                body: JSON.stringify({
+                  messages: [{
+                    topic: `shellpush:${job.user_id}`,
+                    event: "notify",
+                    payload: {
+                      title: deliverAsCall ? `📞 ${title}` : title,
+                      body: partBody,
+                      url: targetUrl,
+                      // 老壳不认识这些字段 → 照常显示普通通知，自然向下兼容
+                      ...(deliverAsCall ? { kind: "call", characterName: title, sessionId: callSessionId, callTs: Date.now() } : {}),
+                    },
+                  }],
+                }),
+              });
+              await response.text().catch(() => undefined);
+              if (response.ok) pushed += 1;
+              else pushErrors.push(`shell http ${response.status}`);
+            } catch (err) {
+              pushErrors.push(`shell ${(err instanceof Error ? err.message : String(err)).slice(0, 60)}`);
+            }
+          }
+          await progress(`pushed ${index + 1}/${parts.length}${pushErrors.length ? `, errors: ${pushErrors[0]}` : ""}`);
         }
+
       }
-      await progress(`pushed ${index + 1}/${parts.length}${pushErrors.length ? `, errors: ${pushErrors[0]}` : ""}`);
+    } catch {
+      pushErrors.push("notification unavailable");
     }
 
     // 冷场重连的下一发：连发上限内自动排队（用户回来后客户端会撤销并按新周期重挂）
     const idleRepeat = payload.merge?.idleRepeat as
       | { intervalMs?: number; maxIntervalMs?: number; growthCount?: number; remaining?: number; quietWin?: { startMin: number; endMin: number; tzOffsetMin: number } | null }
       | undefined;
-    if (idleRepeat && Number(idleRepeat.remaining) > 0 && Number(idleRepeat.intervalMs) > 0) {
+    if (idleRepeat && Number(idleRepeat.remaining) > 0 && Number(idleRepeat.intervalMs) > 0 && await stillEnabled().catch(() => false)) {
       const minMs=Number(idleRepeat.intervalMs),maxMs=Math.max(minMs,Number(idleRepeat.maxIntervalMs)||minMs);
       const intervalMs=(minMs+Math.random()*(maxMs-minMs))*(1+(Number(idleRepeat.growthCount)||0)*.5);
       let nextFire = Date.now() + intervalMs;

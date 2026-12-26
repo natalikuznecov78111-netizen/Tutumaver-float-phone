@@ -3,6 +3,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {useAppBack} from "@/lib/back-navigation";
+import {openMusicEnabled,openMusicQQComments} from "@/lib/openmusic-service";
 import {
     getSongCommentPage, getFloorComments, postSongComment,
     type NeteaseComment, type NeteaseCommentResType,
@@ -12,6 +14,8 @@ const PAGE_SIZE = 20;
 
 type Props = {
     songId: number;
+    qqMid?: string;
+    qqNumericId?: string;
     title: string;
     artist: string;
     coverUrl?: string;
@@ -45,7 +49,10 @@ function formatCommentTime(ts: number): string {
     return sameYear ? md : `${date.getFullYear()}年${md}`;
 }
 
-export default function MusicCommentsPage({ songId, title, artist, coverUrl, resType = 0, onClose }: Props) {
+export default function MusicCommentsPage({ songId, qqMid, qqNumericId, title, artist, coverUrl, resType = 0, onClose }: Props) {
+    useAppBack(onClose,()=>true,32);
+    const readOnly=!!qqMid||openMusicEnabled();
+    const [error,setError]=useState("");
     const [sort, setSort] = useState<SortMode>("hot");
     const [hotComments, setHotComments] = useState<NeteaseComment[]>([]);
     const [comments, setComments] = useState<NeteaseComment[]>([]);
@@ -67,34 +74,69 @@ export default function MusicCommentsPage({ songId, title, artist, coverUrl, res
 
     useEffect(() => () => { if (toastTimerRef.current) clearTimeout(toastTimerRef.current); }, []);
 
-    useEffect(() => {
-        let cancelled = false;
-        setLoading(true);
-        offsetRef.current = 0;
-        getSongCommentPage(songId, 0, PAGE_SIZE, resType).then(page => {
-            if (cancelled) return;
-            setHotComments(page.hotComments);
-            setComments(page.comments);
-            setTotal(page.total);
-            setHasMore(page.hasMore);
-            offsetRef.current = page.comments.length;
-            setLoading(false);
+    const qqCursor=useRef("");
+    const qqResolvedId=useRef<string|undefined>(undefined);
+    const generation=useRef(0);
+    const qqSeen=useRef(new Set<string>());
+    const qqNextKey=useRef(0);
+    const qqSort=qqMid||openMusicEnabled()?sort:"hot";
+    useEffect(()=>{qqResolvedId.current=qqNumericId;},[qqMid,qqNumericId]);
+    function mapQQRows(rows:Record<string,any>[]):NeteaseComment[]{
+        return rows.flatMap(x=>{
+            const key=String(x.id||[x.nickname,x.time,x.content].join("|"));
+            if(qqSeen.current.has(key))return [];
+            qqSeen.current.add(key);
+            return [{id:++qqNextKey.current,userName:x.nickname||"QQ 音乐用户",avatarUrl:x.avatarUrl,content:x.content||"",likedCount:Number(x.likedCount)||0,time:Number(x.time)||0,replyCount:0}];
         });
-        return () => { cancelled = true; };
-    }, [songId, resType]);
+    }
+    useEffect(() => {
+        const n=++generation.current;
+        setLoading(true);setLoadingMore(false);
+        offsetRef.current=0;qqCursor.current="";qqSeen.current.clear();qqNextKey.current=0;
+        setError("");setHotComments([]);setComments([]);setTotal(0);setHasMore(false);
+        async function load(){
+            try{
+                if(qqMid){
+                    const page=await openMusicQQComments(qqMid,qqResolvedId.current,qqSort);
+                    if(n!==generation.current)return;
+                    qqResolvedId.current=page.numericId;qqCursor.current=page.nextCursor;offsetRef.current=PAGE_SIZE;
+                    setComments(mapQQRows(page.items));setTotal(page.total);setHasMore(page.more&&page.items.length>0);
+                }else{
+                    const page=await getSongCommentPage(songId,0,PAGE_SIZE,resType,openMusicEnabled()?sort:undefined);
+                    if(n!==generation.current)return;
+                    setHotComments(page.hotComments);setComments(page.comments);setTotal(page.total);setHasMore(page.hasMore);offsetRef.current=page.comments.length;
+                }
+            }catch(e){if(n===generation.current)setError(e instanceof Error?e.message:"评论加载失败");}
+            finally{if(n===generation.current)setLoading(false);}
+        }
+        void load();
+        return()=>{generation.current++;};
+    },[songId,resType,qqMid,qqNumericId,qqSort]);
 
     const loadMore = useCallback(async () => {
-        if (loadingMore || !hasMore) return;
+        if (loadingMore || !hasMore || loading) return;
+        const n=generation.current;
         setLoadingMore(true);
-        const page = await getSongCommentPage(songId, offsetRef.current, PAGE_SIZE, resType);
-        setComments(prev => {
-            const seen = new Set(prev.map(c => c.id));
-            return [...prev, ...page.comments.filter(c => !seen.has(c.id))];
-        });
-        offsetRef.current += page.comments.length;
-        setHasMore(page.hasMore);
-        setLoadingMore(false);
-    }, [songId, loadingMore, hasMore, resType]);
+        try{
+            if(qqMid){
+                const previous=qqCursor.current;
+                const page=await openMusicQQComments(qqMid,qqResolvedId.current,qqSort,offsetRef.current,previous);
+                if(n!==generation.current)return;
+                const rows=mapQQRows(page.items);
+                setComments(prev=>[...prev,...rows]);
+                offsetRef.current+=PAGE_SIZE;
+                qqCursor.current=page.nextCursor;
+                setHasMore(page.more&&page.items.length>0&&page.nextCursor!==previous);
+            }else{
+                const page=await getSongCommentPage(songId,offsetRef.current,PAGE_SIZE,resType,openMusicEnabled()?sort:undefined);
+                if(n!==generation.current)return;
+                setComments(prev=>{const seen=new Set(prev.map(c=>c.id));return [...prev,...page.comments.filter(c=>!seen.has(c.id))];});
+                offsetRef.current+=page.comments.length;
+                setHasMore(page.hasMore&&page.comments.length>0);
+            }
+        }catch(e){if(n===generation.current)showToast(e instanceof Error?e.message:"评论加载失败");}
+        finally{if(n===generation.current)setLoadingMore(false);}
+    },[songId,resType,qqMid,qqSort,loadingMore,hasMore,loading,showToast]);
 
     const handleSend = useCallback(async () => {
         const content = draft.trim();
@@ -157,17 +199,17 @@ export default function MusicCommentsPage({ songId, title, artist, coverUrl, res
             <div className="mcmt-list">
                 {loading ? (
                     <div className="mcmt-hint">加载评论中...</div>
-                ) : list.length === 0 ? (
-                    <div className="mcmt-hint">还没有评论，来抢沙发</div>
+                ) : error ? (<div className="mcmt-hint">{error}</div>) : list.length === 0 ? (
+                    <div className="mcmt-hint">暂无评论</div>
                 ) : (
                     <>
                         {list.map(c => <CommentItem key={c.id} comment={c} songId={songId} resType={resType} />)}
-                        {sort === "new" && hasMore && (
+                        {(qqMid || openMusicEnabled() || sort === "new") && hasMore && (
                             <button className="mcmt-more" onClick={loadMore} disabled={loadingMore}>
                                 {loadingMore ? "加载中..." : "加载更多评论"}
                             </button>
                         )}
-                        {sort === "hot" && hotComments.length > 0 && (
+                        {!qqMid && sort === "hot" && hotComments.length > 0 && (
                             <button className="mcmt-more" onClick={() => setSort("new")}>
                                 查看全部 {total.toLocaleString()} 条评论
                             </button>
@@ -177,7 +219,7 @@ export default function MusicCommentsPage({ songId, title, artist, coverUrl, res
             </div>
 
             {/* Input bar */}
-            <div className="mcmt-input-bar">
+            {!readOnly&&<div className="mcmt-input-bar">
                 <input
                     className="mcmt-input"
                     placeholder="说点什么…"
@@ -189,7 +231,7 @@ export default function MusicCommentsPage({ songId, title, artist, coverUrl, res
                 <button className="mcmt-send" onClick={handleSend} disabled={sending || !draft.trim()}>
                     {sending ? "…" : "发送"}
                 </button>
-            </div>
+            </div>}
 
             {toast && <div className="music-toast music-toast-ok mcmt-toast">{toast}</div>}
         </div>

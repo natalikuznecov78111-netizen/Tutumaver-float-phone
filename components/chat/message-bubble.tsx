@@ -2,15 +2,16 @@
 import {TextImage} from '@/components/media/text-image';
 import {updateChatMessage} from '@/lib/chat-storage';
 
-import { isSingleEmoji, voiceBubbleWidth } from "@/lib/chat-presentation";
-import { CHAT_PAYMENT_LABELS as PAY_UI } from "@/lib/chat-payment-labels";
-import { claimGroupPacket } from "@/lib/group-red-packet";
-import { MusicShareCard } from "./music-share-card";
-import { SharedAppCard } from "./shared-app-card";
-import { WeverseReplayCard } from "./weverse-replay-card";
-import { sharedApp } from "@/lib/shared-snapshot";
 import { primeSpeechAudioElement, speechPlaybackError } from "@/lib/tts-service";
+import { isSingleEmoji, voiceBubbleWidth } from "@/lib/chat-presentation";
+import { claimGroupPacket } from "@/lib/group-red-packet";
 import {TwitterFrozenCard,TwitterSnapshotWindow} from "@/components/twitter/twitter-sharing";
+import {YtbVideoSnapshotWindow} from "@/components/ytb/ytb-video-snapshot";
+import { CHAT_PAYMENT_LABELS as PAY_UI } from "@/lib/chat-payment-labels";
+import { WeverseReplayCard } from "./weverse-replay-card";
+import { SharedAppCard } from "./shared-app-card";
+import { sharedApp } from "@/lib/shared-snapshot";
+import { MusicShareCard } from "./music-share-card";
 import { WeverseLiveInviteCard } from "./weverse-live-invite-card";
 import { LivePhotoBubble } from "./live-photo";
 import { PHOTO_DECK_THRESHOLD, photoDeckLayer } from "@/lib/photo-deck-motion";
@@ -33,6 +34,7 @@ import { ContactCardGenerateFlow } from "@/components/chat/contact-card-generate
 import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { findStickerByName } from "@/lib/sticker-data";
 import { splitBilingualText } from "@/lib/bilingual-text";
+import { loadAllTracks } from "@/lib/music-storage";
 import { isInvisibleOrWhitespaceOnly } from "@/lib/rich-message-parser";
 import ReactMarkdown from "react-markdown";
 import rehypeRaw from "rehype-raw";
@@ -792,7 +794,7 @@ function RedPacketBubble({ msg, charName, userName, groupSize, onShowDetail }: {
     const allClaimed = d?.status === "opened" || claimedBy.length >= totalRecipients;
     const isDone = allClaimed || isDeclined;
     const packetUserId = `user:${resolveUserIdentity(undefined, "group_chat")?.id || "default"}`;
-    const userShare = d?.packetClaims?.length ? d.packetClaims.find(v => v.recipientId === packetUserId)?.amount : userName ? claimedAmounts[userName] : undefined;
+    const userShare = d?.packetClaims?.length ? d.packetClaims.find(c=>c.recipientId===packetUserId)?.amount : userName ? claimedAmounts[userName] : undefined;
 
     const bgClass = isDeclined
         ? "bg-declined-gradient"
@@ -934,7 +936,7 @@ function AppCardBubble({ msg, characterId, characterName }: { msg: ChatMessage; 
     } as CSSProperties;
     const openApp = () => {
         if (cardOpenDisabled) return;
-        if (d?.theqooSnapshot || d?.cityDiarySnapshot || d?.twitterPostSnapshot) { setSnapshotOpen(true); return; }
+        if (d?.theqooSnapshot || d?.cityDiarySnapshot || d?.ytbVideoSnapshot || d?.twitterPostSnapshot) { setSnapshotOpen(true); return; }
         if (!d?.appId || typeof window === "undefined") return;
         window.dispatchEvent(new CustomEvent("open-app", {
             detail: {
@@ -1053,6 +1055,7 @@ function AppCardBubble({ msg, characterId, characterName }: { msg: ChatMessage; 
         </div>
         {snapshotOpen && d?.cityDiarySnapshot && <div className="icity-share-backdrop" role="presentation" onClick={()=>setSnapshotOpen(false)}><section role="dialog" aria-modal="true" aria-label="分享的iCity日记" className="icity-share-dialog" onClick={e=>e.stopPropagation()}><header><span>iCity · @{d.cityDiarySnapshot.handle}</span><button type="button" aria-label="关闭分享日记" onClick={()=>setSnapshotOpen(false)}>×</button></header><h3>{d.cityDiarySnapshot.title}</h3><p>{d.cityDiarySnapshot.text}</p>{d.cityDiarySnapshot.photos?.map((photo,i)=>photo.startsWith('text://')?<p key={i}>{decodeURIComponent(photo.slice(7))}</p>:<CitySharePhoto key={i} reference={photo}/>)}</section></div>}
         {snapshotOpen&&d?.twitterPostSnapshot&&<TwitterSnapshotWindow snapshot={d.twitterPostSnapshot} onClose={()=>setSnapshotOpen(false)}/>}
+        {snapshotOpen && d?.ytbVideoSnapshot && <YtbVideoSnapshotWindow snapshot={d.ytbVideoSnapshot} onClose={()=>setSnapshotOpen(false)}/>}
         {snapshotOpen && d?.theqooSnapshot && <TheqooSnapshotWindow snapshot={d.theqooSnapshot} onClose={() => setSnapshotOpen(false)} />}
         </>
     );
@@ -1888,6 +1891,8 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
 
     const isFromUser = msg.role === "user";
     const senderDisplay = isFromUser ? userName : (d?.senderName || msg.senderName || "对方");
+    const senderId = msg.senderCharacterId || (groupSize == null ? characterId : undefined);
+    const senderUiName = isFromUser ? userName : senderId ? chatContactDisplayName(senderId) : chatPokeDisplayName(senderDisplay, userName);
 
     // ── Red packet state ──
     const claimedBy = d?.claimedBy || [];
@@ -1895,21 +1900,21 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
     const totalRecipients = d?.count || 1;
     const allClaimed = d?.status === "opened" || claimedBy.length >= totalRecipients;
     const userIdentityId = resolveUserIdentity(groupSize == null ? characterId : undefined, groupSize == null ? "chat" : "group_chat")?.id;
-    const alreadyClaimed = d?.packetClaims?.some(v => v.recipientId === `user:${userIdentityId || "default"}`) || (!d?.packetClaims?.length && claimedBy.includes(userName));
-    const userShare = d?.packetClaims?.length ? d.packetClaims.find(v => v.recipientId === `user:${userIdentityId || "default"}`)?.amount : claimedAmounts[userName];
+    const alreadyClaimed = d?.packetClaims?.some(c => c.recipientId === `user:${userIdentityId || "default"}`) || (!d?.packetClaims?.length && claimedBy.includes(userName));
+    const userShare = d?.packetClaims?.length ? d.packetClaims.find(c=>c.recipientId===`user:${userIdentityId || "default"}`)?.amount : claimedAmounts[userName];
     const isDeclined = d?.status === "declined";
     const isReceived = d?.status === "received";
     const isPaid = d?.status === "paid";
 
     // ── Transfer state ──
-    const isRecipient = !d?.recipientName || d.recipientName === userName;
+    const isRecipient = groupSize != null && d?.recipientId ? d.recipientId === `user:${userIdentityId || "default"}` : !d?.recipientName || d.recipientName === userName;
     const transferDone = isReceived || isDeclined;
     const paymentDone = isPaid || isDeclined || d?.status === "canceled";
 
     // Can user act?
     const canClaimRedPacket = isRedPacket && (groupSize != null || !isFromUser) && !allClaimed && !isDeclined && !alreadyClaimed;
     const canActTransfer = isTransfer && !isFromUser && !transferDone && isRecipient;
-    const canActPaymentRequest = isPaymentRequest && !isFromUser && !paymentDone;
+    const canActPaymentRequest = isPaymentRequest && groupSize == null && !isFromUser && !paymentDone;
 
     const handleRedPacketAccept = () => {
         if (groupSize != null) {
@@ -1997,19 +2002,19 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
     // Status label
     let statusText = "";
     if (isRedPacket) {
-        if (isDeclined) statusText = "已退回";
-        else if (alreadyClaimed && userShare != null) statusText = `你领取了 ¥${userShare.toFixed(2)}`;
-        else if (allClaimed) statusText = "红包已领完";
+        if (isDeclined) statusText = PAY_UI.returned;
+        else if (alreadyClaimed && userShare != null) statusText = PAY_UI.packetReceived;
+        else if (allClaimed) statusText = groupSize != null ? "红包已领完" : PAY_UI.packetReceived;
         else if (isFromUser) statusText = "你发出的红包";
     } else {
         if (isTransfer) {
-            if (isReceived) statusText = "已收款";
-            else if (isDeclined) statusText = "已退回";
+            if (isReceived) statusText = PAY_UI.transferReceived;
+            else if (isDeclined) statusText = PAY_UI.returned;
             else if (isFromUser) statusText = "你发出的转账";
             else if (!isRecipient) statusText = `转给 ${d?.recipientName}`;
         } else if (isPaymentRequest) {
-            if (isPaid) statusText = "已代付";
-            else if (isDeclined) statusText = "已拒绝";
+            if (isPaid) statusText = PAY_UI.paid;
+            else if (isDeclined) statusText = PAY_UI.rejected;
             else if (isFromUser) statusText = "你发出的代付请求";
         }
     }
@@ -2031,12 +2036,12 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
                     <div className="media-modal-label">
                         {isRedPacket ? (d?.label || "恭喜发财，大吉大利") : isTransfer ? (d?.label || "转账") : "代付请求"}
                     </div>
-                    <div className="media-modal-sub">来自 {senderDisplay}</div>
+                    <div className="media-modal-sub">来自 {senderUiName}</div>
                     {isTransfer && d?.recipientName && (
                         <div className="media-modal-sub">转给 {d.recipientName}</div>
                     )}
                     {isRedPacket && totalRecipients > 1 && (
-                        <div className="media-modal-sub">共{totalRecipients}个 · 拼手气红包 · {claimedBy.length}/{totalRecipients}已领取</div>
+                        <div className="media-modal-sub">共{totalRecipients}个 · 拼手气红包 · {claimedBy.length}/{totalRecipients} {PAY_UI.claimed}</div>
                     )}
                 </div>
 
@@ -2054,33 +2059,33 @@ export function MediaDetailModal({ msg, characterId, userName, groupSize, onAcce
                     {/* Claimed list for red packet */}
                     {isRedPacket && claimedBy.length > 0 && (
                         <div className="media-modal-list">
-                            {(d?.packetClaims?.length === claimedBy.length ? d.packetClaims.map(v => ({ key: v.recipientId, name: v.name, amount: v.amount })) : claimedBy.map((name, i) => ({ key: `${i}:${name}`, name, amount: claimedAmounts[name] || 0 }))).map(({ key, name, amount }) => (
-                        <div key={key} className="media-modal-list-row">
-                            <span>{name}</span>
-                            <span className="media-modal-list-amt">{formatCurrencyAmount(amount, walletCurrency(d?.currency))}</span>
-                        </div>
-                    ))}
+                            {(d?.packetClaims?.length === claimedBy.length ? d.packetClaims.map(c => ({ key: c.recipientId, name: c.name, amount: c.amount })) : claimedBy.map((name, i) => ({ key: `${i}:${name}`, name, amount: claimedAmounts[name] || 0 }))).map(({ key, name, amount }) => (
+                                <div key={key} className="media-modal-list-row">
+                                    <span>{name}</span>
+                                    <span className="media-modal-list-amt">{formatCurrencyAmount(amount, walletCurrency(d?.currency))}</span>
+                                </div>
+                            ))}
                         </div>
                     )}
 
                     {/* Action buttons or status */}
                     {canClaimRedPacket ? (
                         <div className="media-modal-actions">
-                            <button onClick={handleRedPacketAccept} className="ui-btn ui-btn-redpacket">领取</button>
-                            <button onClick={handleRedPacketDecline} className="ui-btn ui-btn-outline">退回</button>
+                            <button onClick={handleRedPacketAccept} className="ui-btn ui-btn-redpacket">{PAY_UI.receivePacket}</button>
+                            {groupSize == null && <button onClick={handleRedPacketDecline} className="ui-btn ui-btn-outline">{PAY_UI.returnPayment}</button>}
                         </div>
                     ) : canActTransfer ? (
                         <div className="media-modal-actions">
-                            <button onClick={handleTransferAccept} className="ui-btn ui-btn-transfer">收款</button>
-                            <button onClick={handleTransferDecline} className="ui-btn ui-btn-outline">退回</button>
+                            <button onClick={handleTransferAccept} className="ui-btn ui-btn-transfer">{PAY_UI.receiveTransfer}</button>
+                            <button onClick={handleTransferDecline} className="ui-btn ui-btn-outline">{PAY_UI.returnPayment}</button>
                         </div>
                     ) : canActPaymentRequest ? (
                         <div className="media-modal-actions">
-                            <button onClick={handlePaymentRequestAccept} className="ui-btn ui-btn-transfer">帮TA代付</button>
-                            <button onClick={handlePaymentRequestDecline} className="ui-btn ui-btn-outline">拒绝</button>
+                            <button onClick={handlePaymentRequestAccept} className="ui-btn ui-btn-transfer">{PAY_UI.payForOther}</button>
+                            <button onClick={handlePaymentRequestDecline} className="ui-btn ui-btn-outline">{PAY_UI.reject}</button>
                         </div>
                     ) : statusText ? (
-                        <div className="media-modal-status">{statusText}</div>
+                        <div className="media-modal-actions"><div className="media-modal-status">{statusText}</div></div>
                     ) : null}
                 </div>
             </div>
@@ -2434,6 +2439,19 @@ function MediaFileBubble({
 function MusicShareBubble({ msg, onPlay }: { msg: ChatMessage; onPlay?: (title: string, artist?: string) => void }) {
     const title = msg.mediaData?.musicTitle || "未知歌曲";
     const artist = msg.mediaData?.musicArtist || "";
+    const [coverUrl, setCoverUrl] = useState(msg.mediaData?.musicCoverUrl || "");
+    useEffect(() => {
+        let mounted = true;
+        setCoverUrl(msg.mediaData?.musicCoverUrl || "");
+        if (!msg.mediaData?.musicCoverUrl) {
+            void loadAllTracks().then(tracks => {
+                const match = tracks.find(track => track.title.trim().toLowerCase() === title.trim().toLowerCase()
+                    && (!artist || track.artist.trim().toLowerCase() === artist.trim().toLowerCase()));
+                if (mounted && match?.coverUrl) setCoverUrl(match.coverUrl);
+            });
+        }
+        return () => { mounted = false; };
+    }, [msg.mediaData?.musicCoverUrl, title, artist]);
     return (
         <div
             className="chat-music-share-card"
@@ -2442,9 +2460,11 @@ function MusicShareBubble({ msg, onPlay }: { msg: ChatMessage; onPlay?: (title: 
         >
             <div className="chat-music-share-body">
                 <div className="chat-music-share-cover">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-music-accent, #7c9a92)" strokeWidth="1.2">
-                        <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
-                    </svg>
+                    {coverUrl
+                        ? <img src={coverUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+                        : <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-music-accent, #7c9a92)" strokeWidth="1.2">
+                            <path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" />
+                        </svg>}
                 </div>
                 <div className="chat-music-share-info">
                     <div className="chat-music-share-title">{title}</div>
@@ -2712,4 +2732,6 @@ function VoiceMessageBubble({ msg, characterId, onUpdate, defaultTranslationExpa
 
 function CitySharePhoto({reference}:{reference:string}){const [url,setUrl]=useState(reference.startsWith('asset://')?'':reference);useEffect(()=>{let live=true;if(reference.startsWith('asset://'))void import('@/lib/chat-asset-storage').then(m=>m.getChatImageFromIndexedDB(reference.slice(8))).then(v=>{if(live)setUrl(v||'');});return()=>{live=false;};},[reference]);return url?<img src={url} alt="分享日记的配图"/>:null;}
 
-function UnifiedChatImage({msg,onUpdate,characterId}:{msg:ChatMessage;onUpdate?: (m:ChatMessage)=>void;characterId?:string}){return <TextImage className="chat-photo-card" appId="chat" contentId={msg.id} prompt={msg.mediaData?.label||''} characterId={msg.role==='assistant' ? (msg.senderCharacterId || characterId) : characterId} natural initialRef={msg.mediaUrl} onApply={(ref,prompt)=>{const updated=updateChatMessage(msg.id,{mediaType:'image',mediaUrl:ref,mediaData:{...msg.mediaData,label:prompt,imageSource:ref?'generated':undefined,photoLibraryId:undefined,imageGenerationStatus:ref?'generated':'text'}});if(updated){onUpdate?.(updated);window.dispatchEvent(new CustomEvent('chat-messages-updated',{detail:{sessionId:updated.sessionId,message:updated}}));}}}/>;}
+
+
+function UnifiedChatImage({msg,onUpdate,characterId}:{msg:ChatMessage;onUpdate?: (m:ChatMessage)=>void;characterId?:string}){return <TextImage userOwned={msg.role==='user'} className="chat-photo-card" appId="chat" contentId={msg.id} prompt={msg.mediaData?.label||''} characterId={msg.role==='assistant' ? (msg.senderCharacterId || characterId) : characterId} natural initialRef={msg.mediaUrl} onApply={(ref,prompt)=>{const updated=updateChatMessage(msg.id,{mediaType:'image',mediaUrl:ref,mediaData:{...msg.mediaData,label:prompt,imageSource:ref?'generated':undefined,photoLibraryId:undefined,imageGenerationStatus:ref?'generated':'text'}});if(updated){onUpdate?.(updated);window.dispatchEvent(new CustomEvent('chat-messages-updated',{detail:{sessionId:updated.sessionId,message:updated}}));}}}/>;}

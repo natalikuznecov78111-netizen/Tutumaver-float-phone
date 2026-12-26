@@ -10,6 +10,7 @@ import { ConfirmDialog } from "@/components/ui/modal";
 import { Toggle, Input } from "@/components/ui/form";
 import { Alert } from "@/components/ui/feedback";
 import { determineBaseUrl, simpleLLMCall } from "@/lib/api-helpers";
+import { fetchExternalApi } from "@/lib/android-native-api";
 
 import {ModelCombobox} from "@/components/ui/model-combobox";
 import {saveModelList} from "@/lib/model-list-cache";
@@ -140,7 +141,7 @@ export function ApiSettings() {
             const headers: Record<string, string> = { "Content-Type": "application/json" };
             if (!isGoogleNative) headers["Authorization"] = `Bearer ${config.apiKey}`;
 
-            const response = await fetch(url, { method: "GET", headers });
+            const response = await fetchExternalApi(url, { method: "GET", headers });
 
             if (!response.ok) {
                 const errorData = await response.json().catch(() => ({}));
@@ -182,7 +183,7 @@ export function ApiSettings() {
             // 向量模型配置：测 /embeddings 端点。原来一律测 /chat/completions，
             // 导致 embedding 配置永远 404「测试失败」。
             if (isEmbeddingModelName(config.defaultModel)) {
-                const embedding = await generateEmbedding("你好", config, { throwOnError: true });
+                const embedding = await generateEmbedding("你好", config, { throwOnError: true, nativeTransport: true });
                 if (!embedding) throw new Error("接口未返回向量数据");
                 setTestResult(prev => ({
                     ...prev,
@@ -197,7 +198,7 @@ export function ApiSettings() {
                 // tokens on hidden reasoning first, so a tiny cap leaves the visible
                 // content empty and the test falsely fails (finishReason=length).
                 // 4096 covers heavy thinkers; a "你好" reply still stops well before it.
-                { temperature: 0.2, max_tokens: 4096 },
+                { temperature: 0.2, max_tokens: 4096, nativeTransport: true },
             );
             if (result.error || !result.content) {
                 throw new Error(result.error || "模型返回了空内容");
@@ -357,6 +358,11 @@ export function ApiSettings() {
                                             />
                                         </div>
 
+                                        {config.baseUrl?.trim().toLowerCase().startsWith("http://") && (
+                                            <p className="menu-desc ml-1" role="status" style={{ color: "#c97730", lineHeight: 1.5 }}>
+                                                当前使用 HTTP 未加密连接：API Key 和聊天内容可能被网络中间方读取或篡改。建议优先使用服务商提供的 HTTPS 地址。
+                                            </p>
+                                        )}
                                         <div className="flex flex-col gap-1">
                                             <label className="menu-desc ml-1">API Key</label>
                                             <Input

@@ -3,7 +3,7 @@ const root=process.cwd();
 function fixture(actions,{books=[],summaryError=false,visibleChecks=false}={}){
  const kv=new Map(),events=[],calls=[],reads=[],posts=[{id:'p1',authorId:'user',authorType:'user',content:'one post'}];let ui={app:'chat',view:'thread'},count=0;
  const sessions=[{id:'sa',contactId:'a'},{id:'sb',contactId:'b'}],messages=[{id:'m1',sessionId:'sb',role:'user',content:'recent text',createdAt:'2026-11-03'}];
- const stubs={
+ const stubs={'./icity-store':{loadCity:()=>({books:[],entries:[]}),cityEntries:s=>s.entries},'./icity-privacy':{unlockCityForReverse:async()=>false},'./phone-inspection-settings':{inspectionAppAllowed:()=>true},
  './kv-db':{kvGet:k=>kv.get(k),kvSet:(k,v)=>kv.set(k,v),registerKvMigration(){}},
  './chat-storage':{loadChatSessions:()=>sessions,loadChatContacts:()=>[{characterId:'a'},{characterId:'b'}],loadChatMessages:id=>messages.filter(m=>m.sessionId===id),getLastVisibleSessionMessage:id=>messages.findLast(m=>m.sessionId===id),getChatMessagePreview:m=>m.content,updateChatMessage(){},pushChatMessage:m=>{const row={...m,id:'new'+count++};messages.push(row);return row}},
  './moments-storage':{loadMomentPosts:()=>posts,loadAllMomentComments:()=>[]},

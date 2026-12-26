@@ -33,7 +33,7 @@ async function runSettlement(visit:PhoneVisit){
  const known=visit.mode==='guess'||visit.mode==='known';
  if(reports.length||known){
  const context=reports.length?reports.join('\n'):`user ${visit.mode==='guess'?'猜对密码':'用你告知的正确密码'}查看了你的手机，记录为：${visit.attempts.join('；')}；查看过${(visit.sampledApps||[]).join('、')}等应用。`;
- const reply=reports.length?context:applyPhoneControl(visit.owner,await requestPhonePlay(visit.owner,phoneKnowledge(visit.owner,false)+'\n'+context+'\n请只输出你此刻对user的自然回复，不输出快照。'),false);
+ const reply=reports.length?context:applyPhoneControl(visit.owner,await requestPhonePlay(visit.owner,phoneKnowledge(visit.owner, false, { phone: true, city: false, reconciliation: false })+'\n'+context+'\n请只输出你此刻对user的自然回复，不输出快照。'),false);
  if(phoneVisits().find(v=>v.id===visit.id)?.undone)return;
  const session=createOrGetSession(visit.owner),message=pushChatMessage({sessionId:session.id,role:'assistant',content:reply});savePhoneVisit({...current,reportIds:[...(current.reportIds||[]),{session:session.id,id:message.id}]});
  }

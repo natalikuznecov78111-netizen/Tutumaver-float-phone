@@ -31,13 +31,13 @@ export function registerDeliveredPhoneMessage(visit: PhoneVisit, message: ChatMe
  save(row);
 }
 export function addPlayMessage(thread:PlayThread,text:string,direction:'incoming'|'outgoing'){const row=rows().find(t=>t.id===thread.id);if(!row||row.committed||row.removed)throw Error('本次聊天已结束');if(!text.trim())return row;row.messages.push({id:'play:'+phoneOperationId(),text:text.trim(),direction,timeLabel:new Date().toISOString()});save(row);return row;}
-export function editPlayMessage(id:string,messageId:string,text?:string){const row=rows().find(t=>t.id===id);if(!row||row.committed)return;row.messages=text===undefined?row.messages.filter(m=>m.id!==messageId):row.messages.map(m=>m.id===messageId?{...m,text}:m);save(row);}
+export function editPlayMessage(id:string,messageId:string,text?:string){const row=rows().find(t=>t.id===id);if(!row||row.committed||row.chatIds.some(m=>m.id===messageId))return;row.messages=text===undefined?row.messages.filter(m=>m.id!==messageId):row.messages.map(m=>m.id===messageId?{...m,text}:m);save(row);}
 export function setPeerQuestion(id:string,messageId:string,text:string){const row=rows().find(t=>t.id===id);if(row&&!row.committed){row.peerQuestion={messageId,text};save(row);}}
 export function hasPlayChats(owner:string){return rows().some(t=>!t.removed&&t.committed&&(t.owner===owner||t.peerId===owner)&&t.messages.length);}
 export function getPlayThread(id:string){return rows().find(t=>t.id===id);}
 export function playThreads(visitId:string){return rows().filter(t=>t.visitId===visitId&&!t.removed);}
 export function projectPlayChats(owner:string,payload:CheckPhoneChatPayload):CheckPhoneChatPayload{
- const allIds=new Set(rows().flatMap(r=>r.messages.map(m=>m.id)));let conversations=payload.conversations.map(c=>({...c,messages:c.messages.filter(m=>!allIds.has(m.id))}));const active=currentPhoneVisit();
+ const allIds=new Set(rows().flatMap(r=>r.messages.filter(m=>!r.chatIds.some(entry=>entry.id===m.id)).map(m=>m.id)));let conversations=payload.conversations.map(c=>({...c,messages:c.messages.filter(m=>!allIds.has(m.id))}));const active=currentPhoneVisit();
  for(const row of rows().filter(t=>!t.removed&&((t.committed&&(t.owner===owner||t.peerId===owner))||(!t.committed&&t.owner===owner&&t.visitId===active?.id)))){
   if(!row.messages.length||(row.isUser&&row.committed))continue;
   const mirrored=row.owner!==owner;const name=mirrored?loadCharacters().find(c=>c.id===row.owner)?.name||'角色':row.peer;

@@ -1,5 +1,5 @@
 const ts=require('typescript'),vm=require('vm'),fs=require('fs'),assert=require('assert/strict'),crypto=require('crypto');
-const kv=new Map();const stubs={'./phone-reconcile':{reconciliationKnowledge:()=>'',requestReconciliation:()=>{},pruneReconciliations:()=>{}},'./kv-db':{kvGet:k=>kv.get(k),kvSet:(k,v)=>kv.set(k,v),registerKvMigration:()=>{}}};
+const kv=new Map();const stubs={'./browser-video-share':{undoBrowserShares(){}},'./icity-access':{cityPasswordKnowledge:()=>'',applyCityPasswordControl:(_id,text)=>text},'./phone-reconcile':{reconciliationKnowledge:()=>'',requestReconciliation:()=>{},pruneReconciliations:()=>{}},'./kv-db':{kvGet:k=>kv.get(k),kvSet:(k,v)=>kv.set(k,v),registerKvMigration:()=>{}}};
 function moduleAt(name){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('lib/'+name+'.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,require:n=>{if(stubs[n])return stubs[n];throw Error(n)},crypto:crypto.webcrypto,Date,Math,Error,JSON,console,Event:class{}});return exports;}
 const a=moduleAt('checkphone-access');stubs['./checkphone-access']=a;
 const chars=[{id:'a',name:'A'},{id:'b',name:'B'}],messages=[];

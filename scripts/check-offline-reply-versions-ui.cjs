@@ -1,6 +1,6 @@
 // React DOM interactions with real storage and the production dialog, no model/API requests.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),ts=require('typescript'),React=require('react');
-const {JSDOM}=require(process.env.JSDOM_PATH||path.join(__dirname,'../../test-runtime/node_modules/jsdom'));
+const {JSDOM}=require(process.env.JSDOM_PATH||'jsdom');
 const root=path.resolve(__dirname,'..'),data=new Map(),kv={kvGet:k=>data.get(k)||null,kvSet:(k,v)=>data.set(k,v),kvRemove:k=>data.delete(k),registerDynamicPrefix(){}};
 function load(file,mocks){const m={exports:{}};new Function('require','module','exports',ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText)(id=>{if(id in mocks)return mocks[id];if(['react','react/jsx-runtime','lucide-react'].includes(id))return require(id);throw Error(id);},m,m.exports);return m.exports;}
 const store=load('lib/chat-offline-storage.ts',{'./kv-db':kv,'./chat-list-entry':{restoreChatListEntry(){}},'./chat-storage':{loadChatSessions:()=>[]},'./llm-prompt-assembler':{formatChatTimestamp:x=>x}});

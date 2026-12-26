@@ -21,6 +21,8 @@ export type MemoryConfig = {
     autoBuildCoreEnabled: boolean;          // whether core memories rebuild after long-term summarization
     vectorRecallEnabled: boolean;           // whether vector embedding recall is used for memory retrieval
     maxLongTermEntries: number;
+    automaticRawRetention?: number;         // recent daily speaking turns/events retained in raw form
+    manualRawRetention?: number;            // recent manually summarized/independent events retained
     summarizationEventInterval: number;     // trigger summarization every N events
     coreSummarizationInterval: number;      // trigger core-memory rebuild every N new long-term memories
     shortTermTokenBudget: number;           // token limit for short-term event log
@@ -37,6 +39,8 @@ export type MemoryConfig = {
         diary?: boolean;
         xiaohongshu?: boolean;
         weverse?: boolean;
+        ytb?: boolean;
+        netflix?: boolean;
         interview_magazine?: boolean;
         cocreate?: boolean;
         game?: boolean;
@@ -115,6 +119,8 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
     vectorRecallEnabled: true,
     maxLongTermEntries: 500,
     summarizationEventInterval: 80,
+    automaticRawRetention: 200,
+    manualRawRetention: 40,
     coreSummarizationInterval: 5,
     shortTermTokenBudget: 100000,
     coreMemoryTokenBudget: 100000,
@@ -130,6 +136,7 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
         diary: true,
         xiaohongshu: true,
         weverse: true,
+        ytb: true,
         interview_magazine: true,
         cocreate: true,
         game: true,
@@ -141,3 +148,4 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
         phone: true,
     },
 };
+

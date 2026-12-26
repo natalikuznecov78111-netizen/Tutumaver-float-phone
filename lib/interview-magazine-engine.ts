@@ -9,6 +9,7 @@ import type { UserIdentity } from "@/components/settings/user-identity";
 import { previewMessagesForApi, sendLLMRequest, ChatEngineError } from "./chat-engine";
 import { prepareCharacterMemory } from "./character-memory-context";
 import { assemblePromptPayload, type LLMMessage } from "./llm-prompt-assembler";
+
 import { MacroEngine } from "./macro-engine";
 import { normalizeUserNameToMacro } from "./user-macro";
 import {
@@ -449,18 +450,20 @@ function buildHostBriefing(params: {
   ].join("\n");
 }
 
-async function callHostJson<T>(context: InterviewContext, systemPrompt: string, userPrompt: string): Promise<T | null> {
+async function callHostJson<T>(context: InterviewContext, systemPrompt: string, userPrompt: string, task: "host" | "audience" | "article" = "host"): Promise<T | null> {
   const hostGuest = context.guests.find((guest) => guest.character.id === context.hostCharacterId);
+  
   const raw = await sendLLMRequest(
     hostGuest?.apiConfig || context.apiConfig,
     hostGuest?.preset || null,
     [
+      
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ],
     hostGuest?.regexes || [],
     { characterName: context.hostName, userName: context.userName },
-    { skipOutputRegex: true, appId: INTERVIEW_MAGAZINE_APP_ID },
+    { operation: task, skipOutputRegex: true, appId: INTERVIEW_MAGAZINE_APP_ID },
   );
   return parseJsonLike<T>(raw);
 }
@@ -607,7 +610,7 @@ export async function generateInterviewAudienceReactions(params: {
   const context = loadInterviewContextForGuests(params.characterIds, params.userIdentityId, params.options);
   const result = await callHostJson<{ reactions?: string[] }>(context,
     contentPrompt('interview.audience') + "你只生成电台匿名听众弹幕。根据节目刚刚公开的发言，可以生成 0–5 条，也可没有。正文全部中文，可偶尔带翻译腔或日韩英语口癖，但不得据此确定发言者的国籍或身份。不能说出未公开的角色隐私。返回 JSON。",
-    `${buildHostBriefing({ context, theme: params.theme, phase: "听众实时弹幕", transcript: params.transcript.slice(-9) })}\n返回格式：{"reactions":["..."]}`);
+    `${buildHostBriefing({ context, theme: params.theme, phase: "听众实时弹幕", transcript: params.transcript.slice(-9) })}\n返回格式：{"reactions":["..."]}`, "audience");
   return cleanArray(result?.reactions, 5, 100).filter(text => /[\u3400-\u9fff]/u.test(text));
 }
 
@@ -633,6 +636,7 @@ export async function generateCharacterInterviewAnswer(params: {
   const cognition = await prepareCharacterMemory(guest.character.id, INTERVIEW_MAGAZINE_APP_ID, params.question);
   const llmMessages = assemblePromptPayload({
     ...cognition,
+    
     character: guest.character,
     history: [],
     preset: guest.preset,
@@ -671,7 +675,7 @@ export async function generateCharacterInterviewAnswer(params: {
     llmMessages,
     guest.regexes,
     { characterName: guest.character.name, userName: context.userName },
-    { appId: INTERVIEW_MAGAZINE_APP_ID, translationCharacterId: guest.character.id, appTags: ["interview_magazine", "answer"] },
+    { operation: "generateCharacterInterviewAnswer", appId: INTERVIEW_MAGAZINE_APP_ID, translationCharacterId: guest.character.id, appTags: ["interview_magazine", "answer"] },
   );
 
   return cleanText(raw, 2000) || "（沉默了一会儿）这个问题，我需要从一个很小的地方说起。";
@@ -813,6 +817,7 @@ export async function previewInterviewMagazinePromptPayload(params: {
   const guest = context.primaryGuest;
   const transcriptText = formatInterviewTranscript(transcript, context.character.name, context.userName, getCharacterNameMap(context));
   const llmMessages = assemblePromptPayload({
+    
     character: guest.character,
     history: [],
     preset: guest.preset,
@@ -886,6 +891,7 @@ export async function composeInterviewArticle(params: {
       "",
       '返回格式：{"title":"...","subtitle":"...","body":["..."],"pullQuote":"...","qa":[{"q":"...","a":"..."}],"memorySummary":"..."}',
     ].join("\n"),
+    "article",
   );
 
   const fallbackTitle = params.theme.slice(0, 10) || "未命名访谈";
@@ -916,3 +922,4 @@ export async function composeInterviewArticle(params: {
 
   return { context, article };
 }
+

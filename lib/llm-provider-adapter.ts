@@ -1,5 +1,8 @@
 import type { LLMContentPart, LLMMessage } from "./llm-prompt-assembler";
+import { makePrivateAccessLogRedactor } from "./private-access-context";
 import type { ApiConfig, PresetConfig } from "./settings-types";
+import type { OfflineInputRequirement } from "./offline-input-integrity";
+import { assertOnlineInputIntegrity, assertOnlineInputMessages, type OnlineInputRequirement } from "./online-input-integrity";
 import {
     buildChatCompletionsUrl,
     buildRequestHeaders,
@@ -34,6 +37,9 @@ export type LlmRequestMessage =
     | { role: "tool"; content: string; name: string; toolCallId: string; marker?: string };
 
 export type LlmRequestPayload = {
+    /** Local integrity metadata, never serialized into the provider body or headers. */
+    offlineInputRequirement?: OfflineInputRequirement;
+    onlineInputRequirement?: OnlineInputRequirement;
     url: string;
     headers: Record<string, string>;
     body: Record<string, unknown>;
@@ -68,6 +74,7 @@ export type LlmToolCallDelta = {
 };
 
 type ProviderRequestOptions = {
+    onlineInputRequirement?: OnlineInputRequirement;
     stream?: boolean;
     tools?: LlmToolDefinition[];
     /** 单次最大输出 token：按调用覆盖预设值（工坊输出护栏用）。不填则沿用预设/各家默认 */
@@ -242,6 +249,7 @@ export function buildProviderRequest(
     messages: LlmRequestMessage[],
     options: ProviderRequestOptions = {},
 ): LlmRequestPayload {
+    assertOnlineInputMessages(messages, options.onlineInputRequirement);
     const baseUrl = determineBaseUrl(config);
     if (!baseUrl) throw new Error(`API 地址无效：provider=${config.provider}`);
     if (!config.apiKey) throw new Error(`API Key 为空：provider=${config.provider}`);
@@ -259,13 +267,16 @@ export function buildProviderRequest(
     const guardedMessages = config.enableImageRecognition === true ? audioGuarded : stripVisionParts(audioGuarded);
     const providerMessages = ensureProviderHasUserMessage(normalizeNativeToolMessageAdjacency(guardedMessages));
 
-    if (providerKind === "anthropic") {
-        return buildAnthropicRequest(config, preset, baseUrl, providerMessages, options);
+    const request = providerKind === "anthropic"
+        ? buildAnthropicRequest(config, preset, baseUrl, providerMessages, options)
+        : providerKind === "gemini"
+            ? buildGeminiRequest(config, preset, baseUrl, providerMessages, options)
+            : buildOpenAICompatibleRequest(config, preset, baseUrl, providerMessages, options);
+    if (options.onlineInputRequirement) {
+        request.onlineInputRequirement = options.onlineInputRequirement;
+        assertOnlineInputIntegrity(request);
     }
-    if (providerKind === "gemini") {
-        return buildGeminiRequest(config, preset, baseUrl, providerMessages, options);
-    }
-    return buildOpenAICompatibleRequest(config, preset, baseUrl, providerMessages, options);
+    return request;
 }
 
 // 剥离逻辑收敛到 api-helpers（更底层，微信助手运行时也照抄同一份正则）；
@@ -398,17 +409,18 @@ function debugPartsFromGeminiSystemInstruction(value: unknown): string {
 
 export function debugMessagesFromRequest(request: LlmRequestPayload): LlmDebugMessage[] {
     const body = request.body;
+    const hideAccessInLog = makePrivateAccessLogRedactor(request.messagesForLog);
     if (request.providerKind === "anthropic") {
         const messages: LlmDebugMessage[] = [];
         if (typeof body.system === "string" && body.system.trim()) {
-            messages.push({ role: "system", content: body.system });
+            messages.push({ role: "system", content: hideAccessInLog(body.system) });
         }
         const bodyMessages = Array.isArray(body.messages) ? body.messages : [];
         for (const message of bodyMessages) {
             const item = asRecord(message);
             messages.push({
                 role: String(item.role ?? ""),
-                content: debugTextFromUnknownContent(item.content),
+                content: hideAccessInLog(debugTextFromUnknownContent(item.content)),
             });
         }
         return messages;
@@ -416,14 +428,14 @@ export function debugMessagesFromRequest(request: LlmRequestPayload): LlmDebugMe
     if (request.providerKind === "gemini") {
         const messages: LlmDebugMessage[] = [];
         const systemText = debugPartsFromGeminiSystemInstruction(body.systemInstruction);
-        if (systemText.trim()) messages.push({ role: "system", content: systemText });
+        if (systemText.trim()) messages.push({ role: "system", content: hideAccessInLog(systemText) });
         const contents = Array.isArray(body.contents) ? body.contents : [];
         for (const message of contents) {
             const item = asRecord(message);
             const role = item.role === "model" ? "assistant" : String(item.role ?? "user");
             messages.push({
                 role,
-                content: debugTextFromUnknownContent(item.parts),
+                content: hideAccessInLog(debugTextFromUnknownContent(item.parts)),
             });
         }
         return messages;
@@ -433,7 +445,7 @@ export function debugMessagesFromRequest(request: LlmRequestPayload): LlmDebugMe
         const item = asRecord(message);
         return {
             role: String(item.role ?? ""),
-            content: debugOpenAIMessageContent(item),
+            content: hideAccessInLog(debugOpenAIMessageContent(item)),
             marker: request.messagesForLog[index]?.marker,
         };
     });

@@ -68,9 +68,10 @@ export async function generateTwitterText(input: {
   ]);
   const identity = anonymous ? null : resolveUserIdentity(character.id, "twitter");
   const prompt = assemblePromptPayload({
+    
     character, history: [], preset, worldBooks, regexes,
     userIdentity: identity, appId: "twitter", appTags: ["twitter", input.kind],
-    longTermMemories: formatLongTermMemories(longMemories),
+    longTermMemories: formatLongTermMemories(longMemories), memoryRecallEntries: longMemories,
     coreMemories: formatCoreMemories(coreMemories),
     worldBookActivationContext: context?.wbActivationContext ?? "",
     recentBlocks: context?.recentBlocks ?? [],
@@ -125,7 +126,7 @@ export async function generateTwitterText(input: {
   if (input.kind === "post") instruction += "\n" + mediaPreferencePrompt("twitter", character.id);
   const messages: LLMMessage[] = [...prompt, { role: "system", content: instruction }, { role: "user", content: "现在自然地回复。" }];
   if (operationRule) messages.push({role:"system",content:operationRule});
-  const raw = await sendLLMRequest(apiConfig, preset, messages, regexes, { characterName: character.name, userName: anonymous ? "匿名用户" : input.kind === "dm" ? identity?.name || input.state.profile.name : twitterPublicAddress(input.state) }, { appId: "twitter", translationCharacterId: character.id, appTags: ["twitter", input.kind], skipOutputRegex: true });
+  const raw = await sendLLMRequest(apiConfig, preset, messages, regexes, { characterName: character.name, userName: anonymous ? "匿名用户" : input.kind === "dm" ? identity?.name || input.state.profile.name : twitterPublicAddress(input.state) }, { operation: input.kind, appId: "twitter", translationCharacterId: character.id, appTags: ["twitter", input.kind], skipOutputRegex: true });
   const lines = parseLines(raw);
   if (input.kind === "post") {
     let reason = ""; try { reason = String(JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)).mediaReason || ""); } catch { /* optional */ }
@@ -136,3 +137,4 @@ export async function generateTwitterText(input: {
   const result = (input.kind === "dm" ? lines : lines.slice(0, 1)) as TwitterGeneratedLine[] & { comments?: TwitterCommentDraft[] };
   return result;
 }
+

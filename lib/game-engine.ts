@@ -99,6 +99,7 @@ export async function buildGameRolePackage(input: {
   ]);
 
   const messages = assemblePromptPayload({
+    
     character: configs.character,
     history: shortTerm?.truncatedHistory ?? [],
     preset: configs.preset,
@@ -111,7 +112,7 @@ export async function buildGameRolePackage(input: {
       ? buildCalendarScheduleMarker("character", input.characterId, getWeekStartIso(new Date()))
       : "",
     coreMemories: coreMemories ? formatCoreMemories(coreMemories) : "",
-    longTermMemories: memories ? formatLongTermMemories(memories) : "",
+    longTermMemories: memories ? formatLongTermMemories(memories) : "", memoryRecallEntries: memories || [],
     worldBookActivationContext: activationContext,
     recentBlocks: shortTerm?.recentBlocks ?? [],
     unifiedRecentItems: shortTerm?.unifiedRecentItems ?? [],
@@ -139,7 +140,7 @@ export async function callGameLLM(input: {
   const content = await sendLLMRequest(configs.apiConfig, configs.preset, input.messages, configs.regexes, {
     characterName,
     userName,
-  }, {
+  }, { operation: "callGameLLM",
     appId: GAME_PROMPT_APP_ID,
     appTags: GAME_PROMPT_TAGS,
   });
@@ -149,3 +150,4 @@ export async function callGameLLM(input: {
     presetName: configs.preset?.name || "默认预设",
   };
 }
+

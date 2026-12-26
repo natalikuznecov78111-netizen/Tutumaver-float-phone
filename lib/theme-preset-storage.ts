@@ -198,6 +198,8 @@ export function themePresetUsesAsset(assetId: string): boolean {
   if (!assetId) return false;
   return readThemePresets().some((preset) => {
     const profile = preset.themeProfile;
+    const night = profile.nightAppearance;
+    if (night && (night.wallpaperAssetId === assetId || night.fontAssetId === assetId || night.dockSkinAssetId === assetId || Object.values(night.iconSkins).includes(assetId) || night.iconSchemes.some(scheme => Object.values(scheme.iconSkins).includes(assetId)))) return true;
     if (
       profile.wallpaperAssetId === assetId
       || profile.fontAssetId === assetId

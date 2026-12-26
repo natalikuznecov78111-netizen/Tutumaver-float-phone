@@ -1,3 +1,4 @@
+import { photoAccessibleToCharacter } from './photo-ownership';
 import {mediaScope} from "./media-preferences";
 import { photoStorySearchText } from "./photo-story-data";
 import { getChatImageFromIndexedDB } from "./chat-asset-storage";
@@ -157,7 +158,7 @@ export function getPhotoResolverDebugEnabled(): boolean {
 export async function resolvePhotoForUse(request: PhotoResolverRequest): Promise<PhotoResolverMatch | null> {
   const photos = loadPhotoLibrary().photos
     .filter((photo) => photo.aiUsable)
-    .filter((photo) => photo.linkedCharacterIds.includes(request.characterId))
+    .filter((photo) => photoAccessibleToCharacter(photo,request.characterId))
     .filter((photo) => !request.generatedOnly || photo.origin === "generated")
     .filter(hasPhotoMatchDescription)
     .filter((photo) => canAutoUsePhoto(photo, request.characterId, request.channel, request.accountId));

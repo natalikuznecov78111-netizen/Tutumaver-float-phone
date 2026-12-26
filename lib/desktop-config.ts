@@ -5,6 +5,8 @@ export type IconId =
   | "chat"
   | "photos"
   | "weverse"
+  | "ytb"
+  | "netflix"
   | "lysn"
   | "sms"
   | "phone"
@@ -70,8 +72,8 @@ export const PAGE_2_DEFAULT: IconId[] = [
   "mapmode",
   "photos",
   "weverse",
-  "lysn",
-  "browser"
+  "ytb",
+  "lysn", "browser"
 ];
 
 // 第三页默认图标：右半边 2×2 排布（左半边留给日历组件），位置见 createDefaultDesktopIconLayout
@@ -80,11 +82,13 @@ export const PAGE_3_DEFAULT: IconId[] = ["qa", "resource_hub", "sms", "twitter",
 export const DOCK_DEFAULT: IconId[] = ["settings", "theme", "resources", "characters"];
 
 export const ICONS: Record<IconId, IconMeta> = {
+  netflix: {id:"netflix",label:"Netflix",tone:"#111114",placeholder:false},
+  browser:{id:"browser",label:"浏览器",tone:"#348ce7",placeholder:false},
   novel: {id:"novel",label:"NovelNow",tone:"#333333",placeholder:false},
-  browser: {id:"browser",label:"浏览器",tone:"#348ce7",placeholder:false},
   chat: { id: "chat", label: "\u804a\u5929", tone: "var(--c-icon-green)", placeholder: false },
   photos: { id: "photos", label: "照片", tone: "var(--c-icon-rose)", placeholder: false },
   weverse: { id: "weverse", label: "Weverse", tone: "var(--c-icon-teal)", placeholder: false },
+  ytb: { id: "ytb", label: "Youtube", tone: "#ff263a", placeholder: false },
   lysn: { id: "lysn", label: "Lysn", tone: "#709be5", placeholder: false },
   sms: { id: "sms", label: "信息", tone: "#34c759", placeholder: false },
   phone: { id: "phone", label: "电话", tone: "#34c759", placeholder: false },
@@ -130,3 +134,4 @@ export const ICONS: Record<IconId, IconMeta> = {
   },
   qa: { id: "qa", label: "工坊", tone: "var(--c-icon-qa, #4a505c99)", placeholder: false },
 };
+

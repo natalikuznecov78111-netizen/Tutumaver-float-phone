@@ -8,7 +8,7 @@ import java.util.regex.*;
 
 /** Public release discovery; trust is established only by ResourcePackage's APK-key signature. */
 public final class GitHubUpdates {
- public static final String REPO="jinyixuan9-tech/Tutuma-float-phone";
+ public static final String REPO="jinyixuan9-tech/Tutumaver-float-phone";
  public static final String API="https://api.github.com/repos/"+REPO+"/releases?per_page=30";
  private static final Set<String> HOSTS=new HashSet<>(Arrays.asList("api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com","github-releases.githubusercontent.com"));
  public interface Progress {void update(long received,long total);}

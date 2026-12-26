@@ -21,6 +21,7 @@ function matchesMomentCharacterName(character: Character, name: string): boolean
 import type { Character } from "./character-types";
 import {
     addMomentPost,
+    markMomentMemoryCounted,
     addMomentComment,
     findRecentDuplicateMomentPost,
     toggleMomentLike,
@@ -232,6 +233,7 @@ async function resolveAssemblerInput(
     // 7. Load long-term memories (NPC doesn't share the character's memory)
     let coreMemories = "";
     let longTermMemories = "";
+    let memoryRecallEntries: import("./memory-types").MemoryEntry[] = [];
     const memConfig = loadMemoryConfig();
     if (task !== "npc" && task !== "npc_reply") {
         try {
@@ -246,6 +248,7 @@ async function resolveAssemblerInput(
             ]);
                 coreMemories = formatCoreMemories(coreResults);
             longTermMemories = formatLongTermMemories(results);
+            memoryRecallEntries = results;
         } catch (err) {
             console.warn("[Moments] Memory retrieval failed:", err);
         }
@@ -274,6 +277,7 @@ async function resolveAssemblerInput(
     const scheduleSummary = isNPC ? undefined : buildCalendarScheduleMarker("character", characterId, getWeekStartIso(new Date()));
 
     const input: AssemblerInput = {
+        
         character,
         history: [],
         preset,
@@ -284,6 +288,7 @@ async function resolveAssemblerInput(
         appTags,
         coreMemories,
         longTermMemories,
+        memoryRecallEntries,
         scheduleSummary,
         worldBookActivationContext: wbActivationContext,
         activateAllWorldBooks: false,
@@ -379,9 +384,11 @@ async function triggerAIPost(characterId: string): Promise<void> {
         }
 
         // Increment event counter for auto-summarization (native data read at summarization time)
-        incrementEventCounter(characterId);
+        if (loadMemoryConfig().shortTermAllowedSources?.moments !== false && markMomentMemoryCounted(post.id,characterId)) {
+            incrementEventCounter(characterId);
         maybeRunSummarization(characterId, character.name)
             .catch(err => console.warn("[Moments] Summarization check failed:", err));
+        }
 
         dispatchMomentsUpdated();
         // Character's post → NPC reactions (not other main characters)
@@ -707,7 +714,7 @@ async function generateNPCReactionsViaLLM(
 
     // Trigger character reply if NPC comments were added
     if (npcCommentsCreated.length > 0) {
-        triggerCharacterReplyIfNeeded(post, npcCommentsCreated);
+        triggerCharacterReplyIfNeeded(post, npcCommentsCreated, 'initial');
     }
 }
 
@@ -854,9 +861,11 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
     }
 
     // Increment event counter for auto-summarization (native data read at summarization time)
-    incrementEventCounter(character.id);
+    if (loadMemoryConfig().shortTermAllowedSources?.moments !== false && markMomentMemoryCounted(post.id,character.id)) {
+            incrementEventCounter(character.id);
     maybeRunSummarization(character.id, character.name)
         .catch(err => console.warn("[Moments] Summarization check failed:", err));
+        }
 
     dispatchMomentsUpdated();
     return true;
@@ -938,6 +947,7 @@ async function triggerCharacterReply(
     post: MomentPost,
     characterId: string,
     newComments: MomentComment[],
+    batchKey?:string,
 ): Promise<boolean> {
     const visibleNewComments = getVisibleMomentCommentsForCharacter(post, characterId, newComments);
     if (visibleNewComments.length === 0) return false;
@@ -1062,9 +1072,11 @@ async function triggerCharacterReply(
         dispatchMomentsUpdated();
 
         // Increment event counter for auto-summarization
-        incrementEventCounter(characterId);
+        if (loadMemoryConfig().shortTermAllowedSources?.moments !== false && markMomentMemoryCounted(post.id,characterId,batchKey||'reply:'+visibleNewComments.map(c=>c.id).sort().join(','))) {
+            incrementEventCounter(characterId);
         maybeRunSummarization(characterId, character.name)
             .catch(err => console.warn("[Moments] Summarization check failed:", err));
+        }
     }
     return repliedToUser;
 }
@@ -1076,6 +1088,7 @@ async function triggerCharacterReply(
 function triggerCharacterReplyIfNeeded(
     post: MomentPost,
     newComments: MomentComment[],
+    batchKey?:string,
 ): void {
     // Filter: only user/NPC comments trigger replies (character comments don't, to prevent loops)
     const triggeringComments = newComments.filter(c => c.authorType === "user" || c.authorType === "npc");
@@ -1109,6 +1122,7 @@ function triggerCharacterReplyIfNeeded(
             postId: post.id,
             characterId: charId,
             fireAt: Date.now() + (loadMomentsConfig().replyDelaySec + Math.random() * loadMomentsConfig().replyDelaySec * 2) * 1000,
+            memoryBatchKey:batchKey||'reply:'+visibleTriggeringComments.map(c=>c.id).sort().join(','),
             triggeringCommentIds: visibleTriggeringComments.map(c => c.id),
         });
     }
@@ -1513,6 +1527,7 @@ async function executeReactionTask(task: PendingReaction) {
                 didLike = toggleMomentLike(post.id, "character", character.id);
             }
             const didComment = await generateAIComment(post, character);
+            if(didLike&&!didComment&&loadMemoryConfig().shortTermAllowedSources?.moments!==false&&markMomentMemoryCounted(post.id,character.id))incrementEventCounter(character.id);
             if (isUserPost && didComment) {
                 sendBrowserNotification("朋友圈", { body: `${character.name} 评论了你的动态` });
             } else if (isUserPost && didLike) {
@@ -1528,7 +1543,7 @@ async function executeReactionTask(task: PendingReaction) {
             const visibleTriggeringComments = getVisibleMomentCommentsForCharacter(post, task.characterId, triggeringComments);
             if (visibleTriggeringComments.length === 0) return;
             const replyChar = chars.find(c => c.id === task.characterId);
-            const didReply = await triggerCharacterReply(post, task.characterId, visibleTriggeringComments);
+            const didReply = await triggerCharacterReply(post, task.characterId, visibleTriggeringComments,task.memoryBatchKey);
             if (didReply) sendBrowserNotification("朋友圈", { body: `${replyChar?.name || "角色"} 回复了你的评论` });
             break;
         }

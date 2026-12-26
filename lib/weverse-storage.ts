@@ -122,7 +122,7 @@ export type WeverseLivePresence = {
   joinedVia?: "invitation" | "viewer";
 };
 export type WeverseLive = {
-  worldId?:string; scheduleId?:string; scheduledEndAt?:number; generatedThrough?:number; memorySummaries?:Record<string,{fingerprint:string;content:string;shared:boolean}>;
+  worldId?:string; scheduleId?:string; scheduledEndAt?:number; generatedThrough?:number; memorySummaries?:Record<string,{fingerprint:string;content:string;shared:boolean;syncedContent?:string;syncedFingerprint?:string;draftOnly?:boolean}>;
   id: string;
   communityId: string;
   /** 本场实际作为主播/连线嘉宾出现过的全部角色。第一个始终是最初开播者。 */

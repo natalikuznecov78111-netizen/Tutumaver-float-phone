@@ -86,8 +86,6 @@ import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import type { LLMMessage } from "@/lib/llm-prompt-assembler";
 import { resolveUserIdentity } from "@/lib/settings-storage";
-import { incrementEventCounter } from "@/lib/memory-storage";
-import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { getPwaHostedSafeArea, PWA_DISPLAY_MODE_CHANGED_EVENT } from "@/lib/pwa-display-mode";
 import { IFRAME_ERROR_CAPTURE_SCRIPT } from "@/lib/qa-iframe-error-bridge";
 
@@ -2161,13 +2159,6 @@ export function GameHubApp({ onClose, autoOpenLocalId }: { onClose: () => void; 
         nextState = result.state;
         if (result.entry) {
           recorded += 1;
-          try {
-            incrementEventCounter(characterId);
-            maybeRunSummarization(characterId, character.name)
-              .catch(err => console.warn("[GameHub] Summarization check failed:", err));
-          } catch (err) {
-            console.warn("[GameHub] Memory counter failed:", err);
-          }
         }
       }
       if (nextState) setState(nextState);
@@ -3075,7 +3066,7 @@ export function GameHubApp({ onClose, autoOpenLocalId }: { onClose: () => void; 
                   <h3>匿名发布</h3>
                   <label className="game-studio-check game-studio-switch game-anonymous-publish">
                     <input
-                      type="checkbox"
+                      type="checkbox" role="switch"
                       checked={publishAnonymously}
                       onChange={event => setPublishAnonymously(event.target.checked)}
                     />
@@ -3088,7 +3079,7 @@ export function GameHubApp({ onClose, autoOpenLocalId }: { onClose: () => void; 
                 <div className="game-studio-panel">
                   <h3>高级游戏权限</h3>
                   <label className="game-studio-check game-studio-switch game-advanced-permission-switch">
-                    <input type="checkbox" checked={draft.allowExternalControl} onChange={event => updateDraft("allowExternalControl", event.target.checked)} />
+                    <input type="checkbox" role="switch" checked={draft.allowExternalControl} onChange={event => updateDraft("allowExternalControl", event.target.checked)} />
                     <span>
                       <strong>启用高级游戏权限</strong>
                       <em>如果 HTML 需要读取角色包、调用模型或写入游戏记忆，请开启。接收方每次启动前都会看到风险确认。</em>

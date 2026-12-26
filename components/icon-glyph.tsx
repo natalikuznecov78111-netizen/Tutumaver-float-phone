@@ -44,9 +44,11 @@ type IconGlyphProps = {
 const MDI_PATHS: Record<IconId, string> = {
   settings: mdiCogOutline,
   browser: mdiCompass,
+  netflix: "M5 3h4l6 12V3h4v18h-4L9 9v12H5V3Z",
   chat: mdiMessageProcessing,
   photos: mdiFlower,
   weverse: mdiAccountGroup,
+  ytb: "M21.7 7.2a2.8 2.8 0 0 0-2-2C18 4.8 12 4.8 12 4.8s-6 0-7.7.4a2.8 2.8 0 0 0-2 2A29.8 29.8 0 0 0 2 12a29.8 29.8 0 0 0 .3 4.8 2.8 2.8 0 0 0 2 2c1.7.4 7.7.4 7.7.4s6 0 7.7-.4a2.8 2.8 0 0 0 2-2A29.8 29.8 0 0 0 22 12a29.8 29.8 0 0 0-.3-4.8ZM10 15.6V8.4l6.2 3.6L10 15.6Z",
   lysn: mdiMessageProcessing,
   sms: mdiMessageProcessing,
   phone: mdiPhone,
@@ -86,7 +88,7 @@ export function IconGlyph({ id, className }: IconGlyphProps) {
     >
       <path
         d={MDI_PATHS[id] || "M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"}
-        fill="var(--c-desktop-icon, #ffffff)"
+        fill={id === "netflix" ? "#e50914" : "var(--c-desktop-icon, #ffffff)"}
         filter="drop-shadow(0 2px 4px rgba(0,0,0,0.1))"
       />
     </svg>
@@ -127,3 +129,4 @@ export function CustomAppGlyph({ seed, className }: { seed: string; className?: 
     </svg>
   );
 }
+

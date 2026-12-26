@@ -23,7 +23,7 @@ export async function proposeWorldlineProgress(world: Worldline, direction: stri
     `推进方向：${direction.trim() || "依据已确认的公开事实自然推进"}`,
     "请写一段新的当前公共进度草稿。它是全体角色及公开平台可知道的广播状态。不能参考或泄露未公开事件及内部日程，不能推翻既定事实，也不能声称已自动发布平台内容。只输出进度正文，等待用户审核后保存。",
   ].join("\n\n");
-  const result = await simpleLLMCall(api, [{ role: "user", content: prompt }], { temperature: .55, label: `世界线广播草稿·${world.name}` });
+  const result = await simpleLLMCall(api, [{ role: "user", content: prompt }], {appId:"worldline", temperature: .55, label: `世界线广播草稿·${world.name}` });
   if (!result.content?.trim() || result.wasTruncated) throw new Error(result.error || "生成结果为空或被截断。");
   return result.content.trim().slice(0, 6000);
 }
@@ -46,7 +46,7 @@ export async function proposeWorldlineEvent(world: Worldline, direction: string)
     `管理者给的方向：${direction.trim()}`,
     "请仅提议接下来可能发生的一件事件。不得追改已发生事件、覆盖世界档案、添加未给出的角色知识、公开私密情节。角色只知道本人亲历或明确获知的信息。输出严格 JSON：{\"title\":\"\",\"detail\":\"\",\"occurredAt\":\"ISO开始日期时间\",\"endsAt\":\"可选ISO结束日期时间，具体时刻事件不填\",\"category\":\"\",\"people\":{\"角色ID\":{\"access\":\"witnessed或heard\",\"perspective\":\"该角色实际知道的内容\"}}}。这是草稿，须管理者审核才会保存。",
   ].join("\n\n");
-  const result = await simpleLLMCall(api, [{ role: "user", content: input }], { temperature: .65, label: `世界线推进·${world.name}` });
+  const result = await simpleLLMCall(api, [{ role: "user", content: input }], {appId:"worldline", temperature: .65, label: `世界线推进·${world.name}` });
   if (!result.content || result.wasTruncated) throw new Error(result.error || "生成结果为空或被截断。");
   const match = result.content.match(/\{[\s\S]*\}/);
   if (!match) throw new Error("模型没有返回可解析的事件草稿。");
@@ -70,3 +70,4 @@ export async function proposeWorldlineEvent(world: Worldline, direction: string)
   const endsAt=Number.isFinite(end)&&end>Date.parse(occurredAt)?new Date(end).toISOString():undefined;
   return { title, detail, occurredAt, endsAt, category: String(data.category || "").slice(0,60), people };
 }
+

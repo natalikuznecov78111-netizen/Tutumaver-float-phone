@@ -32,6 +32,7 @@ export type CharacterWorldGroup = {
     description: string;
     memberIds: string[];
     relations: CharacterWorldRelation[];
+    chatFriendPairs?: Record<string, { enabled: boolean; sourceMessageId?: string }>;
     userCards?: Record<string, { x: number; y: number }>;
     legacyUserRelationsMigrated?: string[];
     createdAt: string;
@@ -125,6 +126,7 @@ function normalizeGroups(groups: CharacterWorldGroup[], characters: Character[])
                 description: typeof group.description === "string" ? group.description.trim() : "",
                 memberIds: members,
                 relations,
+                chatFriendPairs: Object.fromEntries(Object.entries(group.chatFriendPairs || {}).filter(([key,value])=>{try{const ids=JSON.parse(key);return Array.isArray(ids)&&ids.length===2&&ids[0]!==ids[1]&&ids.every(id=>memberSet.has(id))&&typeof value?.enabled==="boolean";}catch{return false;}})),
                 userCards: Object.fromEntries(Object.entries(group.userCards || {}).filter(([id, pos]) => validUserNodes.has(userRelationNode(id)) && Number.isFinite(pos?.x) && Number.isFinite(pos?.y))),
                 legacyUserRelationsMigrated: Array.isArray(group.legacyUserRelationsMigrated) ? group.legacyUserRelationsMigrated : [],
                 createdAt: group.createdAt || now,
@@ -250,7 +252,24 @@ export function moveCharacterToWorld(characterId: string, groupId: string): void
     }));
 }
 
-export function addCharacterWorldRelation(groupId: string, fromCharacterId: string, toCharacterId: string, label: string, options?: { bidirectional?: boolean; locked?: boolean; kind?: RelationKind; sourceMessageId?: string }): void {
+export const characterPairKey = (a:string,b:string) => JSON.stringify([a,b].sort());
+export function characterChatFriends(a:string,b:string):boolean {
+    if(a===b || userIdentityFromNode(a) || userIdentityFromNode(b)) return false;
+    const group=loadCharacterWorldGroups().find(g=>g.memberIds.includes(a)&&g.memberIds.includes(b));
+    if(!group)return false;
+    const key=characterPairKey(a,b), explicit=group.chatFriendPairs?.[key];
+    if(explicit)return explicit.enabled;
+    const relations=group.relations.filter(r=>characterPairKey(r.fromCharacterId,r.toCharacterId)===key);
+    if(relations.some(r=>r.sourceMessageId))return true;
+    try { const old=JSON.parse(kvGet("ai_phone_shared_communications_v1")||"[]") as {owner:string;peer:string;kind:string}[];
+      return relations.length>0&&old.some(e=>e.kind==="chat"&&characterPairKey(e.owner,e.peer)===key);
+    }catch{return false;}
+}
+export function setCharacterChatFriends(a:string,b:string,enabled:boolean,sourceMessageId?:string):void {
+    if(a===b || userIdentityFromNode(a) || userIdentityFromNode(b))return;
+    saveCharacterWorldGroups(loadCharacterWorldGroups().map(g=>g.memberIds.includes(a)&&g.memberIds.includes(b)?{...g,chatFriendPairs:{...g.chatFriendPairs,[characterPairKey(a,b)]:{enabled,...(enabled&&sourceMessageId?{sourceMessageId}:{})}}}:g));
+}
+export function addCharacterWorldRelation(groupId: string, fromCharacterId: string, toCharacterId: string, label: string, options?: { bidirectional?: boolean; locked?: boolean; kind?: RelationKind; chatFriends?: boolean; sourceMessageId?: string }): void {
     const trimmedLabel = label.trim();
     if (!trimmedLabel || fromCharacterId === toCharacterId) return;
     const now = new Date().toISOString();
@@ -261,6 +280,7 @@ export function addCharacterWorldRelation(groupId: string, fromCharacterId: stri
         if (!(memberSet.has(fromCharacterId) || users.has(fromCharacterId)) || !(memberSet.has(toCharacterId) || users.has(toCharacterId)) || (users.has(fromCharacterId) && users.has(toCharacterId))) return group;
         return {
             ...group,
+            ...(options?.chatFriends!==undefined && memberSet.has(fromCharacterId)&&memberSet.has(toCharacterId)?{chatFriendPairs:{...group.chatFriendPairs,[characterPairKey(fromCharacterId,toCharacterId)]:{enabled:options.chatFriends}}}:{}),
             relations: [
                 ...group.relations,
                 {
@@ -271,8 +291,8 @@ export function addCharacterWorldRelation(groupId: string, fromCharacterId: stri
                     bidirectional: options?.bidirectional === true,
                     locked: options?.kind === "family" || (options?.locked ?? options?.kind === "enemy"),
                     kind: normalizeRelationKind(options?.kind),
-                    createdAt: now,
                     ...(options?.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
+                    createdAt: now,
                 },
             ],
             updatedAt: now,
@@ -280,8 +300,10 @@ export function addCharacterWorldRelation(groupId: string, fromCharacterId: stri
     }));
 }
 
-export function updateCharacterWorldRelation(groupId: string, relationId: string, patch: Pick<CharacterWorldRelation, "label" | "bidirectional" | "locked" | "kind">): void {
+export function updateCharacterWorldRelation(groupId: string, relationId: string, patch: Pick<CharacterWorldRelation, "label" | "bidirectional" | "locked" | "kind"> & {chatFriends?:boolean}): void {
     const label = patch.label.trim(); if (!label) return;
+    const relation=loadCharacterWorldGroups().find(g=>g.id===groupId)?.relations.find(r=>r.id===relationId);
+    if(relation&&patch.chatFriends!==undefined&&characterChatFriends(relation.fromCharacterId,relation.toCharacterId)!==patch.chatFriends)setCharacterChatFriends(relation.fromCharacterId,relation.toCharacterId,patch.chatFriends);
     saveCharacterWorldGroups(loadCharacterWorldGroups().map(group => group.id === groupId ? { ...group, relations: group.relations.map(relation => relation.id === relationId ? { ...relation, label, bidirectional: patch.bidirectional === true, locked: patch.kind === "family" || patch.locked === true, kind: normalizeRelationKind(patch.kind) } : relation), updatedAt: new Date().toISOString() } : group));
 }
 
@@ -386,6 +408,8 @@ export function formatCharacterRelationsForPrompt(characterId: string): string {
 
     const lines: string[] = [];
     lines.push(`当前世界观：${group.name}。`);
+    lines.push("后台关系资料与人设仅供理解剧情、保持人物一致，不代表角色本人知道其中全部信息。以关系方向、描述及本人记忆判断实际认知，不得将未知信息当作已知。");
+    lines.push("你当前的正式角色Chat好友："+characters.filter(c=>characterChatFriends(characterId,c.id)).map(c=>c.name).join("、")+"。未列出者不默认拥有私人联系方式。");
     if (worldDescription) {
         lines.push(`世界观描述：${worldDescription}`);
     }

@@ -1,6 +1,6 @@
 {
   "name": "ai-virtual-phone",
-  "version": "1.9.1",
+  "version": "1.9.7",
   "private": true,
   "license": "AGPL-3.0-only",
   "scripts": {
@@ -18,7 +18,7 @@
     "prebuild": "node scripts/prepare-document-reader.mjs",
     "preandroid:web": "node scripts/prepare-document-reader.mjs",
     "typecheck": "tsc --noEmit",
-    "check:share": "node scripts/check-share-source.mjs",
+    "check:share": "node scripts/check-share-source.mjs && node scripts/run-share-checks.mjs",
     "check:memory": "node scripts/check-cross-app-memory.cjs"
   },
   "dependencies": {
@@ -78,6 +78,7 @@
     "fake-indexeddb": "6.2.5",
     "tailwindcss": "^4.2.1",
     "typescript": "^5.7.2",
-    "vite": "6.4.1"
+    "vite": "6.4.1",
+    "jsdom": "^26.1.0"
   }
 }

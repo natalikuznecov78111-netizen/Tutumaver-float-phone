@@ -1,4 +1,4 @@
-import { isUserCommunicationName, sharedCommunicationRows } from "./checkphone-communications";
+import { isUserCommunicationName, sharedCommunicationRows, allowedCheckPhoneContact } from "./checkphone-communications";
 import type { CheckPhonePhonePayload, CheckPhoneCallLog } from "./checkphone-config";
 import { loadPhoneState } from "./phone-storage";
 import { resolveUserIdentity } from "./settings-storage";
@@ -32,5 +32,5 @@ export function mergeNativePhoneIntoCheckPhone(characterId: string, payload: Che
     });
   const generated = sharedCommunicationRows(characterId, "phone", payload.recents.filter(item => !item.id.startsWith("native:") && !isUserCommunicationName(characterId,item.name)), commit);
   const recents = [...actual, ...generated].sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  return { ...payload, recents, contacts:payload.contacts.filter(c => !isUserCommunicationName(characterId,c.name)), voicemails:payload.voicemails.filter(c => !isUserCommunicationName(characterId,c.name)) };
+  return { ...payload, recents, contacts:payload.contacts.filter(c => !isUserCommunicationName(characterId,c.name)&&allowedCheckPhoneContact(characterId,c.name)), voicemails:payload.voicemails.filter(c => !isUserCommunicationName(characterId,c.name)&&allowedCheckPhoneContact(characterId,c.name)) };
 }

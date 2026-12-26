@@ -18,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 
+import { USER_PHOTO_OWNER } from '@/lib/photo-ownership';
+import { resolveUserIdentity } from '@/lib/settings-storage';
 import { CHARACTERS_UPDATED_EVENT, loadCharacters } from "@/lib/character-storage";
 import { loadChatMessages, loadChatSessions } from "@/lib/chat-storage";
 import { loadMomentPosts } from "@/lib/moments-storage";
@@ -36,6 +38,7 @@ import {
   removePhotoRecord,
   removePhotoRecords,
   setCharacterCurrentTraits,
+  setGeneratedPhotoReference,
   setPhotoLibraryPreferences,
   updatePhotoRecord,
   updatePhotoRecords,
@@ -175,6 +178,10 @@ export function PhotosApp({ onClose, onNotice }: Props) {
   }, [detailPhoto]);
   useEffect(() => { setPhotoName(detailPhoto?.displayName || ""); }, [detailId]);
   const characterById = useMemo(() => new Map(characters.map((character) => [character.id, character])), [characters]);
+  const userIdentity = resolveUserIdentity();
+  const userAlbumPerson:Character = {id:USER_PHOTO_OWNER,name:userIdentity?.name||'User',avatar:userIdentity?.avatarUrl||null,persona:'',createdAt:'',updatedAt:''};
+  const albumPerson = (id:string) => id===USER_PHOTO_OWNER ? userAlbumPerson : characterById.get(id);
+
 
   const refreshLibrary = () => {
     const state = loadPhotoLibrary();
@@ -247,7 +254,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
     if (!scope) return photos;
     if (scope.type === "character" || scope.type === "generated") {
       const items = photos.filter(photo => scope.type === "generated"
-        ? photo.origin === "generated" && (characterById.has(generatedPhotoOwner(photo) || "") ? generatedPhotoOwner(photo) : null) === scope.characterId
+        ? photo.origin === "generated" && (generatedPhotoOwner(photo)===USER_PHOTO_OWNER||characterById.has(generatedPhotoOwner(photo)||"") ? generatedPhotoOwner(photo) : null) === scope.characterId
         : photo.origin !== "generated" && photo.linkedCharacterIds.includes(scope.characterId));
       const ownAlbums = albums.filter(album => album.characterId === scope.characterId && album.origin === albumOrigin);
       if (selectedAlbumId === "unfiled") return items.filter(photo => !ownAlbums.some(album => album.photoIds.includes(photo.id)));
@@ -266,11 +273,11 @@ export function PhotosApp({ onClose, onNotice }: Props) {
   }, [photos, scope, officialAccounts, albums, selectedAlbumId, characterById, albumOrigin]);
 
   const generatedAlbums = useMemo(() => {
-    const groups = new Map<string | null, PhotoRecord[]>();
+    const groups = new Map<string | null, PhotoRecord[]>([[USER_PHOTO_OWNER,[]]]);
     for (const photo of photos) {
       if (photo.origin !== "generated") continue;
       const owner = generatedPhotoOwner(photo);
-      const id = owner && characterById.has(owner) ? owner : null;
+      const id = owner && (owner===USER_PHOTO_OWNER||characterById.has(owner)) ? owner : null;
       const items = groups.get(id) ?? [];
       items.push(photo);
       groups.set(id, items);
@@ -291,13 +298,13 @@ export function PhotosApp({ onClose, onNotice }: Props) {
     return pairIds.flatMap((pairId) => {
       const pair = parsePhotoSharedPairId(pairId);
       if (!pair) return [];
-      const first = characterById.get(pair[0]);
-      const second = characterById.get(pair[1]);
+      const first = albumPerson(pair[0]);
+      const second = albumPerson(pair[1]);
       if (!first || !second) return [];
       const items = photos.filter((photo) => photo.sharedPairIds.includes(pairId));
       return [{ pairId, first, second, items, cover: items[0] ?? null }];
     }).sort((a, b) => b.items.length - a.items.length);
-  }, [photos, characterById]);
+  }, [photos, characterById, userIdentity?.id, userIdentity?.name, userIdentity?.avatarUrl]);
 
   const openPicker = () => {
     if (characters.length === 0 && scope?.type !== "official" && scope?.type !== "alternate") {
@@ -633,6 +640,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
   const scopeTitle = (() => {
     if (!scope) return "";
     if (scope.type === "character" || scope.type === "generated") {
+      if(scope.characterId===USER_PHOTO_OWNER&&!selectedAlbumId)return "User 生图";
       if (selectedAlbumId === "all") return albumOrigin ? "全部生图" : "全部照片";
       if (selectedAlbumId === "unfiled") return "未分类";
       const name = scope.characterId ? characterById.get(scope.characterId)?.name : undefined;
@@ -642,7 +650,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
     if (scope.type === "alternate") return alternateAccounts.find(([id]) => id === scope.accountId)?.[1].name || "X 副号";
     const pair = parsePhotoSharedPairId(scope.pairId);
     if (!pair) return "共享相册";
-    return `${characterById.get(pair[0])?.name || "角色"} & ${characterById.get(pair[1])?.name || "角色"}`;
+    return `${albumPerson(pair[0])?.name || "角色"} & ${albumPerson(pair[1])?.name || "角色"}`;
   })();
 
   const detailPairId = detailPhoto?.linkedCharacterIds.length === 2
@@ -798,7 +806,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
           </section>}
 
           {generated ? <section className="photos-setting-card">
-            <div><strong>由谁生成</strong><span>{generator?.name || "未标注角色"}</span></div>
+            <label className="photos-edit-row"><span>生图归属</span><select aria-label="生图归属" value={generatedOwner||''} onChange={e=>{const owner=e.target.value;updateDetail({generatedByUser:owner===USER_PHOTO_OWNER||undefined,generatedByCharacterId:owner&&owner!==USER_PHOTO_OWNER?owner:undefined,linkedCharacterIds:owner&&owner!==USER_PHOTO_OWNER?[owner]:[],sharedPairIds:[]});}}><option value="">未归属</option><option value={USER_PHOTO_OWNER}>User 生图</option>{characters.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><span className="photos-note">旧图片归属不明确时，可在这里手动纠正。</span>
           </section> : <section className="photos-inspector-card">
             <div className="photos-inspector-heading">
               <div>
@@ -825,6 +833,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
             </div>
           </section>}
 
+          {generated&&detailPhoto.generatedByUser&&<section className="photos-inspector-card"><div className="photos-inspector-heading"><div><strong>与角色共享</strong><span>仅勾选的角色可从共享相册使用此图，不改变 User 生图归属。</span></div></div><div className="photos-character-chips">{characters.map(c=>{const pair=createPhotoSharedPairId(USER_PHOTO_OWNER,c.id),shared=detailPhoto.sharedPairIds.includes(pair);return <button type="button" className={`photos-character-chip${shared?' is-selected':''}`} aria-pressed={shared} key={c.id} onClick={()=>updateDetail({sharedPairIds:shared?detailPhoto.sharedPairIds.filter(id=>id!==pair):[...detailPhoto.sharedPairIds,pair]})}><CharacterAvatar character={c} size={27}/><span>{c.name}</span>{shared&&<Check size={14}/>}</button>;})}</div></section>}
           {!generated && detailPhoto.linkedCharacterIds.length === 2 ? (
             <section className="photos-setting-card">
               <div>
@@ -1105,6 +1114,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
                   </button>
                 ) : null}
               </div>
+
               <label>
                 <span>解析调试</span>
                 <select value={preferences.resolverDebug ? "on" : "off"} onChange={(event) => setPhotoLibraryPreferences({ resolverDebug: event.target.value === "on" })}>
@@ -1113,6 +1123,7 @@ export function PhotosApp({ onClose, onNotice }: Props) {
                 </select>
               </label>
             </details>
+
             {photos.length > 0 ? (
               <div className="photos-library-summary">
                 <strong>生图图库</strong>
@@ -1123,10 +1134,10 @@ export function PhotosApp({ onClose, onNotice }: Props) {
               {generatedAlbums.map(({ id, character, items, cover }) => (
                 <button type="button" className="photos-album-card" key={id ?? "unattributed"} onClick={() => setScope({ type: "generated", characterId: id })}>
                   <span className="photos-album-cover">
-                    {imageMap[cover.assetId] ? <img src={imageMap[cover.assetId]} alt="" /> : character ? <CharacterAvatar character={character} size={70} /> : <Images size={32} />}
+                    {cover && imageMap[cover.assetId] ? <img src={imageMap[cover.assetId]} alt="" /> : character ? <CharacterAvatar character={character} size={70} /> : <Images size={32} />}
                     {character && <span className="photos-album-avatar"><CharacterAvatar character={character} size={28} /></span>}
                   </span>
-                  <strong>{character?.name || "未归属生图"}</strong>
+                  <strong>{id===USER_PHOTO_OWNER?"User 生图":character?.name || "未归属生图"}</strong>
                   <span>{items.length} 张</span>
                 </button>
               ))}

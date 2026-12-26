@@ -1,11 +1,11 @@
 "use client";
 import { DEFAULT_CHAT_SOUNDS, withDefaultChatSound } from "@/lib/default-notification-sounds";
 import { CallVisualSettings } from "./call-visual-settings";
-import { PhoneLockSettings } from "./phone-lock-settings";
 import { loadVoiceConfigs } from "@/lib/settings-storage";
 
 import { useEffect, useRef, useState } from "react";
-import { BellRing, ChevronRight, Code, Image as ImageIcon, LayoutPanelTop, Play, RotateCcw, User, X } from "lucide-react";
+import { chatFollowsGlobal, restoreChatGlobalAppearance, CHAT_APPEARANCE_UPDATED } from "@/lib/chat-appearance";
+import { BellRing, ChevronRight, Code, Image as ImageIcon, LayoutPanelTop, Play, RotateCcw, SunMoon, User, X } from "lucide-react";
 import { PageShell } from "@/components/ui/page-shell";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import { Toggle } from "@/components/ui/form";
@@ -138,6 +138,37 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const [avatar, setAvatar] = useState(initial.globalChatUserAvatar || "");
     const [background, setBackground] = useState(initial.globalChatBackgroundImage || "");
     const [backgroundPreview, setBackgroundPreview] = useState("");
+    const [followsGlobal, setFollowsGlobal] = useState(chatFollowsGlobal);
+    useEffect(() => {
+        const sync = () => setFollowsGlobal(chatFollowsGlobal());
+        window.addEventListener(CHAT_APPEARANCE_UPDATED, sync);
+        sync();
+        return () => window.removeEventListener(CHAT_APPEARANCE_UPDATED, sync);
+    }, []);
+    const [nightBackground, setNightBackground] = useState(initial.globalChatNightBackgroundImage || "");
+    const [nightBackgroundPreview, setNightBackgroundPreview] = useState("");
+    const nightBackgroundInputRef = useRef<HTMLInputElement>(null);
+    useEffect(() => {
+        let cancelled = false;
+        if (!nightBackground || /^(data:|https?:)/i.test(nightBackground)) {
+            setNightBackgroundPreview(nightBackground);
+            return;
+        }
+        setNightBackgroundPreview("");
+        void getChatImageFromIndexedDB(nightBackground).then(url => {
+            if (!cancelled) setNightBackgroundPreview(url || "");
+        }).catch(() => { if (!cancelled) setNightBackgroundPreview(""); });
+        return () => { cancelled = true; };
+    }, [nightBackground]);
+    async function changeNightBackground(file?: File) {
+        if (!file) return;
+        try {
+            const id = await saveChatImageToIndexedDB(file);
+            setNightBackground(id);
+            saveSettings({ globalChatNightBackgroundImage: id });
+        } catch { alert("背景图片保存失败，请换一张图片重试"); }
+    }
+
     const [customCSS, setCustomCSS] = useState(initial.globalChatCustomCSS || "");
     const [visionLimit, setVisionLimit] = useState(() => normalizeVisionImagePromptLimit(initial.globalVisionImagePromptLimit));
     const [status, setStatus] = useState<StatusRegionConfig>(() => getStatusRegionConfig(GLOBAL_CHAT_STATUS_REGION_ID, false));
@@ -337,7 +368,6 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     return (
         <PageShell title="全局聊天信息" onBack={onBack} className="absolute inset-0 z-[100]">
             <div className="page-menu chat-info-menu">
-                <PhoneLockSettings />
                 <div className="px-4 pb-2 ts-12 text-[var(--c-text)] opacity-65">单独会话设置优先于这里；聊天、联系人和朋友圈优先使用全局聊天头像，不覆盖用户资料中的原头像。状态栏仍仅用于私聊。</div>
                 <div className="menu-group">
                     <div className="menu-item cursor-pointer" role="button" tabIndex={0} onClick={() => avatarInputRef.current?.click()} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") avatarInputRef.current?.click(); }}>
@@ -382,7 +412,7 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                     </button>
                     <div className="menu-item cursor-pointer" role="button" tabIndex={0} onClick={() => backgroundInputRef.current?.click()} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") backgroundInputRef.current?.click(); }}>
                         <ImageIcon size={20} className="text-[var(--c-icon)]" />
-                        <div className="menu-label-group"><span className="menu-label">聊天背景</span><span className="menu-desc">所有私聊和群聊默认使用</span></div>
+                        <div className="menu-label-group"><span className="menu-label">日间聊天背景</span><span className="menu-desc">所有私聊和群聊默认使用</span></div>
                         <div className="menu-right gap-2">
                             {backgroundPreview ? <img src={backgroundPreview} className="h-9 w-9 rounded-lg object-cover" alt="全局聊天背景" /> : <span className="menu-desc">未设置</span>}
                             {background && <button aria-label="清除全局聊天背景" onClick={event => { event.stopPropagation(); setBackground(""); saveSettings({ globalChatBackgroundImage: "" }); }}><X size={15} /></button>}
@@ -390,6 +420,20 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         </div>
                     </div>
                     <input ref={backgroundInputRef} type="file" accept="image/*" className="hidden" onChange={event => { void changeBackground(event.target.files?.[0]); event.target.value = ""; }} />
+                    <div className="menu-item cursor-pointer" role="button" tabIndex={0} onClick={() => nightBackgroundInputRef.current?.click()} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); nightBackgroundInputRef.current?.click(); } }}>
+                        <ImageIcon size={20} className="text-[var(--c-icon)]" />
+                        <div className="menu-label-group"><span className="menu-label">夜间聊天背景</span><span className="menu-desc">未设置时沿用日间背景</span></div>
+                        <div className="menu-right gap-2">
+                            {nightBackgroundPreview ? <img src={nightBackgroundPreview} className="h-9 w-9 rounded-lg object-cover" alt="夜间聊天背景" /> : <span className="menu-desc">跟随日间</span>}
+                            {nightBackground && <button type="button" aria-label="清除夜间聊天背景" onClick={event => { event.stopPropagation(); setNightBackground(""); saveSettings({ globalChatNightBackgroundImage: "" }); }}><X size={15} /></button>}
+                            <ChevronRight size={16} />
+                        </div>
+                    </div>
+                    <input ref={nightBackgroundInputRef} type="file" accept="image/*" className="hidden" onChange={event => { void changeNightBackground(event.target.files?.[0]); event.target.value = ""; }} />
+                    <div className="menu-item">
+                        <SunMoon size={20} className="text-[var(--c-icon)]"/><div className="menu-label-group"><span className="menu-label">跟随全局外观</span><span className="menu-desc">{followsGlobal?"自动同步日夜间":"当前使用手动选择"}</span></div>
+                        {!followsGlobal&&<button type="button" className="menu-desc" onClick={restoreChatGlobalAppearance}>恢复跟随</button>}
+                    </div>
                     <CallVisualSettings kind="video"/>
                     <CallVisualSettings kind="voice"/>
                     <button className="menu-item" onClick={() => { setDraftCSS(customCSS); setEditingCSS(true); }}>

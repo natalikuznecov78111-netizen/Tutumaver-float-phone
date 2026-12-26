@@ -5,7 +5,7 @@ const KEY = "ai_phone_worldline_v1";
 registerKvMigration(KEY);
 
 export type WorldlineAccess = "witnessed" | "heard" | "public";
-export type LiveEventSource={platform:"weverse";id:string;state:"pending"|"ready"|"manual"};
+export type LiveEventSource={platform:"ytb"|"weverse";id:string;state:"pending"|"ready"|"manual"};
 export type WorldlineEvent = {
   liveSource?:LiveEventSource;
   id: string;

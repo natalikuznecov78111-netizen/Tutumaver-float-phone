@@ -1,3 +1,4 @@
+import { calendarItemForParticipant } from "./calendar-shared-perspective";
 import {isCalendarItemTimeAllowed} from "./calendar-utils";
 import { schedulePublicContentSuffix } from "./schedule-public-content";
 import { loadCharacters } from "./character-storage";
@@ -267,7 +268,8 @@ export function syncCalendarScheduleItemToCharacters(
     const existingMatch = ownerId === sourceOwnerId ? undefined : (plan.items || []).find(entry => entry.date === nextItem.date
       && entry.startTime === nextItem.startTime && entry.endTime === nextItem.endTime
       && entry.title === nextItem.title && entry.location === nextItem.location);
-    const copy = { ...nextItem, id: ownerId === sourceOwnerId ? item.id : existingMatch?.id || `calendar_item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` };
+    const ownItem = calendarItemForParticipant(nextItem, sourceOwnerId, ownerId, new Map(loadCharacters().map(c => [c.id, c.name])));
+    const copy = { ...ownItem, id: ownerId === sourceOwnerId ? item.id : existingMatch?.id || `calendar_item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` };
     const updated = { ...plan, updatedAt: now, items: sortScheduleItems([...(plan.items || []).filter(entry => entry.id !== copy.id && entry.sharedGroupId !== groupId), copy]) };
     if (at >= 0) nextPlans[at] = updated;
     else nextPlans.push(updated);
@@ -277,7 +279,7 @@ export function syncCalendarScheduleItemToCharacters(
   saveStore({ plans: nextPlans });
 }
 
-export function updateLinkedCalendarScheduleItem(groupId: string, item: CalendarScheduleItem): void {
+export function updateLinkedCalendarScheduleItem(groupId: string, item: CalendarScheduleItem, sourceOwnerId?: string): void {
   const store = loadStore();
   const now = new Date().toISOString();
   const plans = store.plans.map(plan => ({ ...plan, items: (plan.items || []).filter(existing => existing.sharedGroupId !== groupId) }));
@@ -288,7 +290,9 @@ export function updateLinkedCalendarScheduleItem(groupId: string, item: Calendar
       id: `calendar_week_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       ownerType: "character" as const, ownerId, weekStart, items: [], updatedAt: now,
     };
-    const mirrored = { ...item, id: at >= 0 ? `calendar_item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` : item.id, updatedAt: now };
+    const previous = store.plans.find(p => p.ownerId === ownerId)?.items.find(i => i.sharedGroupId === groupId);
+    const ownItem = sourceOwnerId ? calendarItemForParticipant(item, sourceOwnerId, ownerId, new Map(loadCharacters().map(c => [c.id, c.name]))) : item;
+    const mirrored = { ...ownItem, id: previous?.id || `calendar_item_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, updatedAt: now };
     const updated = { ...base, updatedAt: now, items: sortScheduleItems([...(base.items || []), mirrored]) };
     if (at >= 0) plans[at] = updated;
     else plans.push(updated);
@@ -308,10 +312,11 @@ export type PendingCalendarGroup={id:string;owners:Array<{ownerId:string;item:Ca
 const PENDING_KEY="ai_phone_calendar_pending_v1";registerKvMigration(PENDING_KEY);
 export function loadPendingCalendarGroups():PendingCalendarGroup[]{try{return JSON.parse(kvGet(PENDING_KEY)||"[]");}catch{return [];}}
 export function removePendingCalendarGroup(id:string){kvSet(PENDING_KEY,JSON.stringify(loadPendingCalendarGroups().filter(g=>g.id!==id)));}
-export function applyGeneratedCalendarRange(generatedByOwner:Array<{ownerId:string;items:CalendarScheduleItem[]}>,fromDate:string,toDate:string,mode:"supplement"|"replan",weverseKey?:string): {saved:number;pending:number} {
+export function applyGeneratedCalendarRange(generatedByOwner:Array<{ownerId:string;items:CalendarScheduleItem[]}>,fromDate:string,toDate:string,mode:"supplement"|"replan",weverseKey?:string,replanOwnerIds?:string[]): {saved:number;pending:number} {
  const store=loadStore();
- const replaced=mode==="replan"?new Set(generatedByOwner.flatMap(({ownerId})=>store.plans.filter(p=>p.ownerType===(ownerId.startsWith("user:")?"user":"character")&&p.ownerId===(ownerId.startsWith("user:")?"self":ownerId)).flatMap(p=>p.items).filter(i=>i.source==="generated"&&i.date>=fromDate&&i.date<=toDate).map(i=>i.sharedGroupId).filter(Boolean))):new Set();
- const plans=store.plans.map(p=>({...p,items:p.items.filter(i=>!((i.sharedGroupId&&replaced.has(i.sharedGroupId))||(mode==="replan"&&generatedByOwner.some(o=>o.ownerId===p.ownerId)&&p.ownerType==="character"&&i.source==="generated"&&i.date>=fromDate&&i.date<=toDate)))}));
+ const replacementOwners = generatedByOwner.filter(o => !replanOwnerIds || replanOwnerIds.includes(o.ownerId));
+ const replaced=mode==="replan"?new Set(replacementOwners.flatMap(({ownerId})=>store.plans.filter(p=>p.ownerType===(ownerId.startsWith("user:")?"user":"character")&&p.ownerId===(ownerId.startsWith("user:")?"self":ownerId)).flatMap(p=>p.items).filter(i=>i.source==="generated"&&i.date>=fromDate&&i.date<=toDate).map(i=>i.sharedGroupId).filter(Boolean))):new Set();
+ const plans=store.plans.map(p=>({...p,items:p.items.filter(i=>!((i.sharedGroupId&&replaced.has(i.sharedGroupId))||(mode==="replan"&&replacementOwners.some(o=>o.ownerId===p.ownerId)&&p.ownerType==="character"&&i.source==="generated"&&i.date>=fromDate&&i.date<=toDate)))}));
  const groups=new Map<string,PendingCalendarGroup>();
  for(const {ownerId,items} of generatedByOwner)for(const item of items){if(item.date<fromDate||item.date>toDate)continue;const key=weverseKey||item.sharedGroupId||item.id;const g=groups.get(key)||{id:key,owners:[],conflicts:[],weverseKey};g.owners.push({ownerId,item});groups.set(key,g);}
  let saved=0;const pending=loadPendingCalendarGroups().filter(group=>!weverseKey||group.id!==weverseKey);

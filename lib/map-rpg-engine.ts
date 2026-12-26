@@ -4,6 +4,7 @@
 import type { WorldSkeleton, WorldSkeletonInput, EventScene, GameSave, WorldNPC, QuestLine, EncounterSeed, CharacterAgent, AgentDecision, RichRegion, Declaration, CharStats } from "./map-types";
 import { STAT_LABELS, ALL_STATS } from "./map-types";
 import { simpleLLMCall } from "./api-helpers";
+
 import { previewMessagesForApi, sendLLMRequest } from "./chat-engine";
 import type { ApiConfig } from "./settings-types";
 import { loadCharacters } from "./character-storage";
@@ -368,7 +369,7 @@ export async function generateWorldSkeleton(
   const result = await simpleLLMCall(apiConfig, [
     { role: "system", content: prompt },
     { role: "user", content: userMsg },
-  ]);
+  ], {appId:"adventure",operation:"generateWorldSkeleton"});
 
   // Failures carry the raw LLM output so the UI can show it (like the check-phone error card).
   const failWorldGen = (reason: string, raw: string): never => {
@@ -739,8 +740,7 @@ export async function dmScene(ctx: DMContext, apiConfig: ApiConfig): Promise<DMS
     { role: "user", content: renderUserNameMacro(userMsg, playerName) },
   ];
   dmLog("DM场景·发送", formatDebugMessages(messages, apiConfig));
-
-  const result = await simpleLLMCall(apiConfig, messages, { temperature: 0.8 });
+  const result = await simpleLLMCall(apiConfig, messages, {appId:"adventure", temperature: 0.8, label:"adventure:dmScene" });
 
   dmLog("DM场景·返回", result.content ? `[${result.content.length}字] ${result.content}` : `[空] error=${result.error} finish=${result.finishReason} truncated=${result.wasTruncated}`);
 
@@ -828,14 +828,14 @@ export async function characterReact(
     const history = [{ id: "adv_scene", sessionId: "", role: "user" as const, content: historyContent, status: "sent" as const, createdAt: new Date().toISOString() }];
 
     const llmMessages = assemblePromptPayload({
-      character, history, preset, worldBooks, regexes, userIdentity, appId: "adventure",
+       character, history, preset, worldBooks, regexes, userIdentity, appId: "adventure",
       chatBilingualInstruction: buildAdventureCharacterBilingualInstruction(
         adventureConfig.bilingualTranslationEnabled === true,
         adventureConfig.bilingualTranslationPrompt,
       ),
     });
 
-    const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, { characterName: character.name }, {
+    const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, { characterName: character.name }, { operation: "characterReact",
       appId: "adventure",
       appTags: ["adventure"],
     });
@@ -950,7 +950,7 @@ export async function companionDeclare(
     // Debug: log the full prompt sent to character
     dmLog(`角色·${character.name}·发送`, llmMessages.map((m, i) => `[${i}] ${m.role}: ${typeof m.content === "string" ? m.content : "(multipart)"}`).join("\n\n"));
 
-    const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, { characterName: character.name }, {
+    const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, { characterName: character.name }, { operation: "companionDeclare",
       appId: "adventure",
       appTags: ["adventure"],
     });
@@ -1047,8 +1047,8 @@ async function buildCompanionDeclarePromptPayload(
   const coreMemories = coreResults ? formatCoreMemories(coreResults) : "";
 
   const llmMessages = assemblePromptPayload({
-    character, history: truncatedHistory, preset, worldBooks, regexes, userIdentity, appId: "adventure",
-    longTermMemories, coreMemories,
+     character, history: truncatedHistory, preset, worldBooks, regexes, userIdentity, appId: "adventure",
+    longTermMemories, coreMemories, memoryRecallEntries: memResults || [],
     recentBlocks, unifiedRecentItems, worldBookActivationContext: wbActivationContext,
     affinity: overrideAffinity !== undefined ? String(overrideAffinity) : undefined,
     chatBilingualInstruction: buildAdventureCharacterBilingualInstruction(
@@ -1138,8 +1138,7 @@ async function dmResolve(ctx: DMContext, apiConfig: ApiConfig): Promise<DMSceneR
     { role: "user", content: renderUserNameMacro(userMsg, playerName) },
   ];
   dmLog("DM裁决·发送", formatDebugMessages(messages, apiConfig));
-
-  const result = await simpleLLMCall(apiConfig, messages, { temperature: 0.8 });
+  const result = await simpleLLMCall(apiConfig, messages, {appId:"adventure", temperature: 0.8, label:"adventure:dmResolve" });
 
   dmLog("DM裁决·返回", result.content ? `[${result.content.length}字] ${result.content}` : `[空] error=${result.error}`);
 
@@ -1359,7 +1358,7 @@ HP：${agent.hp}/${agent.maxHp}
     const result = await simpleLLMCall(apiConfig, [
       { role: "system", content: AGENT_DECISION_PROMPT },
       { role: "user", content: userMsg },
-    ], { max_tokens: 500 });
+    ], {appId:"adventure", max_tokens: 500,label:"adventure:agent" });
 
     if (!result.content) return { action: { type: "wait" }, reasoning: "思考中..." };
     const parsed = JSON.parse(extractJSON(result.content));
@@ -1486,8 +1485,7 @@ export async function generateEnding(ctx: DMContext, apiConfig: ApiConfig): Prom
   ];
 
   dmLog("DM结局·发送", formatDebugMessages(messages, apiConfig));
-
-  const result = await simpleLLMCall(apiConfig, messages, { temperature: 0.8 });
+  const result = await simpleLLMCall(apiConfig, messages, {appId:"adventure", temperature: 0.8, label:"adventure:generateEnding" });
 
   dmLog("DM结局·返回", result.content || "(空)");
 
@@ -1548,7 +1546,7 @@ export async function generateAdventureSummary(
   const result = await simpleLLMCall(apiConfig, [
     { role: "system", content: prompt },
     { role: "user", content: `世界：${worldName}\n玩家天数：第${save.gameDay}天\n\n日志：\n${journalText}` },
-  ], { temperature: 0.5 });
+  ], {appId:"adventure",operation:"generateAdventureSummary", temperature: 0.5 });
 
   if (!result.content) throw new Error(`总结生成失败: ${result.error || "空内容"}`);
 
@@ -1580,3 +1578,4 @@ export function shouldAutoSummarize(save: GameSave): boolean {
   const lastCount = existing?.journalCount || 0;
   return save.journal.length - lastCount >= config.interval;
 }
+

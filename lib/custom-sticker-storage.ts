@@ -12,12 +12,16 @@ import {
     checkAnimatedAssetSize,
 } from "./theme-storage";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
+import { resolveUserIdentity } from "./settings-storage";
 
 const PACKS_KEY = "ai_phone_sticker_packs_v1";
 const ASSIGN_KEY = "ai_phone_sticker_assign_v1";
+const RECEIVED_KEY = "ai_phone_received_stickers_v1";
+registerKvMigration(RECEIVED_KEY);
 registerKvMigration(PACKS_KEY);
 registerKvMigration(ASSIGN_KEY);
 const STICKER_MAX_SIZE = 200; // px
+const resolvedStickerUrls = new Map<string, string>();
 
 // ── Types ──
 
@@ -33,6 +37,8 @@ export interface StickerPack {
     name: string;
     /** Optional note for the whole pack. Missing on legacy data. */
     note?: string;
+    /** Undefined preserves legacy shared access. [] means characters only. */
+    userIdentityIds?: string[];
     stickers: StickerItem[];
     createdAt: string;
 }
@@ -74,6 +80,43 @@ export function loadStickerPacks(): StickerPack[] {
     return readPacks();
 }
 
+export function currentStickerUser(characterId?: string) {
+    const user = resolveUserIdentity(characterId, "chat");
+    return { id: user?.id || "self", name: user?.name || "User（我）" };
+}
+
+export function setStickerPackUsers(packId: string, ids: string[]): void {
+    writePacks(readPacks().map(pack => pack.id === packId
+        ? { ...pack, userIdentityIds: [...new Set(ids.filter(Boolean))] } : pack));
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("sticker-packs-updated"));
+}
+
+/** User-owned packs are available across chats; legacy packs keep conversation-based sharing. */
+export function loadStickerPacksForUser(characterIds: string[], userId?: string): StickerPack[] {
+    const id = userId || currentStickerUser(characterIds.length === 1 ? characterIds[0] : undefined).id;
+    const legacy = new Set(loadStickerPacksForCharacters(characterIds).map(pack => pack.id));
+    return readPacks().filter(pack => pack.userIdentityIds === undefined
+        ? legacy.has(pack.id) : pack.userIdentityIds.includes(id));
+}
+
+function receivedStickers(): Record<string, StickerItem[]> {
+    try { return JSON.parse(kvGet(RECEIVED_KEY) || "{}"); } catch { return {}; }
+}
+
+/** Only an actually delivered user sticker becomes a borrowing candidate, never its whole pack. */
+export function rememberReceivedSticker(characterIds: string[], name: string, url?: string): void {
+    if (!name || !url || !characterIds.length) return;
+    const item = readPacks().flatMap(pack => pack.stickers).find(sticker => sticker.name === name
+        && (sticker.externalUrl === url || resolvedStickerUrls.get(sticker.assetId) === url));
+    if (!item) return;
+    const received = receivedStickers();
+    for (const id of new Set(characterIds.filter(Boolean))) {
+        const old = received[id] || [];
+        received[id] = [...old.filter(s => s.name !== name), { ...item }].slice(-200);
+    }
+    kvSet(RECEIVED_KEY, JSON.stringify(received));
+}
+
 /** 图集名称/备注的长度上限：两者都会随备份与云同步走，不设限的话一次粘贴就能把整份索引撑大。 */
 export const STICKER_PACK_NAME_MAX = 40;
 export const STICKER_PACK_NOTE_MAX = 500;
@@ -110,7 +153,7 @@ export async function deleteStickerPack(packId: string): Promise<void> {
     writePacks(packs);
     // Remove all sticker assets
     for (const s of removed.stickers) {
-        await deleteThemeAsset(s.assetId);
+        if (s.assetId && !receivedAssetInUse(s.assetId) && !packs.some(p => p.stickers.some(item => item.assetId === s.assetId))) await deleteThemeAsset(s.assetId);
     }
     // Remove assignments
     const assignments = readAssignments();
@@ -232,7 +275,8 @@ export async function removeStickerFromPack(packId: string, stickerId: string): 
     if (idx === -1) return;
     const [removed] = pack.stickers.splice(idx, 1);
     writePacks(packs);
-    if (removed.assetId) await deleteThemeAsset(removed.assetId);
+    if (removed.assetId && !receivedAssetInUse(removed.assetId)
+        && !packs.some(p => p.stickers.some(s => s.assetId === removed.assetId))) await deleteThemeAsset(removed.assetId);
 }
 
 // ── Pack ↔ Character assignments ──
@@ -280,14 +324,18 @@ export function loadStickerPacksForCharacters(characterIds: string[]): StickerPa
 /** Aggregate all stickers from packs assigned to this character. */
 export function loadCustomStickers(characterId: string): StickerItem[] {
     const packIds = getCharacterPackIds(characterId);
-    if (packIds.length === 0) return [];
     const packs = readPacks();
     const result: StickerItem[] = [];
     for (const pid of packIds) {
         const pack = packs.find(p => p.id === pid);
         if (pack) result.push(...pack.stickers);
     }
-    return result;
+    const names = new Set(result.map(s => s.name));
+    return [...result, ...(receivedStickers()[characterId] || []).filter(s => !names.has(s.name))];
+}
+
+function receivedAssetInUse(assetId: string): boolean {
+    return Object.values(receivedStickers()).some(items => items.some(item => item.assetId === assetId));
 }
 
 /** Get sticker names for prompt injection. */
@@ -336,6 +384,7 @@ export async function resolvePackStickerMap(pack: StickerPack): Promise<Record<s
     if (pack.stickers.length === 0) return {};
     const assetIds = pack.stickers.filter(s => s.assetId).map(s => s.assetId);
     const assetMap = assetIds.length > 0 ? await getThemeAssetMap(assetIds) : {};
+    for (const [id, url] of Object.entries(assetMap)) if (url) resolvedStickerUrls.set(id, url);
     const result: Record<string, string> = {};
     for (const s of pack.stickers) {
         if (s.externalUrl) {

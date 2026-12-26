@@ -1,4 +1,4 @@
-.app { --tw-blue:#1d9bf0; --tw-muted:#697582; position:relative; width:100%; height:100%; display:flex; flex-direction:column; overflow:hidden; background:#fff; color:#14171a; font-family:var(--app-font-family,inherit); font-size:calc(14px * var(--app-text-scale, 1)); }
+.app { --tw-blue:#1d9bf0; --pull-theme:var(--tw-blue); --tw-muted:#697582; position:relative; width:100%; height:100%; display:flex; flex-direction:column; overflow:hidden; background:#fff; color:#14171a; font-family:var(--app-font-family,inherit); font-size:calc(14px * var(--app-text-scale, 1)); }
 .app * { box-sizing:border-box; }
 .app button { color:inherit; cursor:pointer; font:inherit; }
 .app input,.app textarea,.app select { font-family:inherit; }
@@ -491,3 +491,51 @@
 .composeTranslation>summary{font-size:1em;font-weight:700;line-height:1.5;cursor:pointer;color:var(--tw-blue)}
 .composeTranslation>label{display:flex;flex-direction:column;gap:6px;margin-top:8px;font-size:.86em;color:var(--tw-muted)}
 .composeTranslation input{box-sizing:border-box;width:100%;min-width:0;padding:10px 12px;border:1px solid #dce4e9;border-radius:10px;background:transparent;color:inherit;font:inherit;outline-color:var(--tw-blue)}
+
+/* Role-picker folds keep the existing account row design. */
+.npcFold{min-width:0;width:100%;border-bottom:1px solid #e9edf0}.npcFold>summary{padding:11px 16px;font-size:.9em;font-weight:500;color:var(--tw-muted);cursor:pointer;white-space:nowrap}.pickRow{flex-wrap:nowrap}.pickRow>span:has(>small){flex:1;min-width:0}.pickRow b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pickRow small,.dmSearchResult small,.followPerson small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pickRow input[type="checkbox"],.pickRow>button{flex:none}.pickRow>button{white-space:nowrap}.dmSearchResult>span:last-child{flex:1;min-width:0}.dmSearchResult b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.followButton,.followingButton{white-space:nowrap}
+
+.manageRow>span:not(.avatar){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.manageRow>button,.manageCreate{flex:none;white-space:nowrap}.manageCheck input[type="checkbox"],.pickRow input[type="checkbox"]{appearance:none;-webkit-appearance:none;flex:0 0 18px;width:18px;height:18px;min-width:18px;border:1.5px solid #748591;border-radius:50%;margin:0;padding:0;display:inline-grid;place-content:center;background:#fff;box-sizing:border-box}.manageCheck input[type="checkbox"]::before,.pickRow input[type="checkbox"]::before{content:"";width:8px;height:5px;border:solid white;border-width:0 0 2px 2px;transform:translateY(-1px) rotate(-45deg) scale(0)}.manageCheck input[type="checkbox"]:checked,.pickRow input[type="checkbox"]:checked{background:#1d9bf0;border-color:#1d9bf0}.manageCheck input[type="checkbox"]:checked::before,.pickRow input[type="checkbox"]:checked::before{transform:translateY(-1px) rotate(-45deg) scale(1)}.sheetHeader>b{min-width:0;font-size:1em;line-height:1.4}.sheetHeader>button{flex:none}.npcFoldTitle{font-size:.9em;color:var(--tw-muted);padding:10px 0;white-space:nowrap;cursor:pointer}
+
+.app{--app-dialog-title-size:calc(16px * var(--app-text-scale,1));--app-dialog-body-size:calc(14px * var(--app-text-scale,1));--app-dialog-button-size:calc(13px * var(--app-text-scale,1))}
+
+
+/* LAB: X keeps its blue identity; phone appearance supplies neutral surfaces. */
+:global([data-phone-appearance="night"]) .app{--tw-muted:#a1aab3;--tw-bg:#151719;--tw-panel:#202428;--tw-field:#2b3035;--tw-line:#363d43;--tw-ink:#e7e9eb;background:var(--tw-bg);color:var(--tw-ink);color-scheme:dark}
+:global([data-phone-appearance="night"]) .app :is(.header,.nav,.page,.homeTabs,.profileTabs,.composePage,.bottomComposer,.dmBottom,.drawer,.sheet,.profileMenu,.dmMenu,.repostSheet,.albumSheet,.confirmCard,.imagePromptDialog,.replyAccountPicker){background:var(--tw-bg);color:var(--tw-ink);border-color:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app :is(.feedTabs,.feedTools,.post,.postMeta,.feedGeneration,.npcFold,.manageRow,.pickRow,.profileTabs button,.dmSearchResult,.profileMenu button){border-color:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app :is(.feedTabs button.selected,.profileCounts b,.profileTabs button,.profileIntro,.postText){color:var(--tw-ink)}
+:global([data-phone-appearance="night"]) .app :is(.translation,.aiReply,.dmReplyPreview,.quotedPost,.composeQuote,.replyCapsule,.replyAttachments span,.communityEmpty,.imagePick,.profileMenu button:hover,.footprintChoices button,.dmSearchResult,.ownAccountBadge){background:var(--tw-panel);color:var(--tw-ink);border-color:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app :is(.profileIntro button,.rulesButton,.pickRow button,.manageTabs button,.manageRow button,.manageCreate,.communityAdd,.followingButton,.importCharacters,.importRow button,.profileDm,.profileEdit,.profileFollowing,.followAltRow,.loadMore,.dmTopControls button,.dmTopControls select,.communityQuickActions button,.coverSettings button){background:var(--tw-panel);border-color:var(--tw-line);color:var(--tw-ink)}
+:global([data-phone-appearance="night"]) .app :is(.feedGeneration input,.bottomComposer input,.dmBottom input,.editForm input,.editForm textarea,.manageScroll input:not([type="checkbox"]),.manageScroll textarea,.manageScroll select,.dmEditArea textarea){background:var(--tw-field);color:var(--tw-ink);border-color:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app :is(input,textarea)::placeholder{color:var(--tw-muted)}
+:global([data-phone-appearance="night"]) .app .commentPost::before{background:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app .profileTabs::after{background:var(--tw-blue)}
+:global([data-phone-appearance="night"]) .app :is(.manageCheck,.pickRow) input[type="checkbox"]:not(:checked){background:var(--tw-field)}
+:global([data-phone-appearance="night"]) .app .footprintChoices button.footprintSelected{background:#163247;border-color:var(--tw-blue);color:#8dcfff!important}
+
+/* LAB 015: semantic contrast and native brand treatment. */
+:global([data-phone-appearance="night"]) .app{--tw-bg:#151719;--tw-panel:#202327;--tw-field:#292e33;--tw-line:#363b40;--tw-ink:#eceef0;--tw-muted:#a4adb6}
+:global([data-phone-appearance="night"]) .app :is(.empty b,.nav button.navActive,.dmHeaderDecoration,.manageTabs button.selected,.homeTabScroll>button.homeTabSelected,.homeTabSlot>button.homeTabSelected,.profileTabs button.profileTabSelected,.quotedPost>span:first-child b,.threadMeta b,.followBio){color:var(--tw-ink)}
+:global([data-phone-appearance="night"]) .app :is(.searchBox,.dmSearchLaunch,.message:not(.mine),.cameraRail button,.removeQuote,.confirmCard button,.albumFooter button,.accountGroup>.manageRow:last-child,.replyChainItem .avatarButton,.pollResults button,.footprintLike){background:var(--tw-field);color:var(--tw-ink);border-color:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app :is(.profileDm,.profileEdit,.profileFollowing,.followingButton){color:var(--tw-ink)!important}
+:global([data-phone-appearance="night"]) .app :is(.postTranslationToggle,.translateToggle,.manageRow button,.manageCreate,.imagePick,.manageImageActions .imagePick,.communityAdd,.feedGenerateAction,.drawerExit,.importCharacters,.importRow button,.communityQuickActions button,.coverSettings button,.albumFooter button,.bottomComposer>button.replyingTo){color:#78c5fa!important}
+:global([data-phone-appearance="night"]) .app :is(.profileTabs button,.profileMenu button,.feedGenerateAction,.bottomComposer>button.replyingTo,.manageImageActions .imagePick,.replyAttachments span){background:var(--tw-panel);border-color:var(--tw-line)}
+:global([data-phone-appearance="night"]) .app :is(.messageTranslation,.dmEditArea label,.manageScroll label:not(.manageCheck),.manageScroll p,.followPerson small,.drawerIdentity small,.drawerIdentity span:not(.avatar),.quotedPost>span:first-child,.replyContext,.postLocation,.composeQuote span,.repostedBy,.messageDate){color:var(--tw-muted)}
+:global([data-phone-appearance="night"]) .app :is(.nav button,.homeTabScroll>button,.homeTabSlot>button:first-child,.profileTabs button:not(.profileTabSelected)){color:var(--tw-muted)}
+:global([data-phone-appearance="night"]) .app :is(.nav button.navActive,.homeTabScroll>button.homeTabSelected,.homeTabSlot>button.homeTabSelected,.profileTabs button.profileTabSelected){color:var(--tw-ink)}
+:global([data-phone-appearance="night"]) .app :is(.avatar,.manageAvatarPreview,.manageRowAvatar,.drawerAltAvatar){background:#34414d;color:#c7d9e9}
+:global([data-phone-appearance="night"]) .app .dangerAction{background:#42262b;color:#ff989d!important}
+:global([data-phone-appearance="night"]) .app .pollResults span{color:#9bd7ff}
+:global([data-phone-appearance="night"]) .app .message.mine .messageTranslation{color:#fff}
+:global([data-phone-appearance="night"]) .app .dmBottom>button{background:#1b9bf0;color:#fff!important}
+:global([data-phone-appearance="night"]) .app .profileFollow{background:#e5e9ed;color:#151719!important}
+
+/* LAB 015: full-page continuity. */
+
+:global([data-phone-appearance="night"]) .app{--tw-bg:#242424;--tw-panel:#2b2b2d;--tw-field:#303034;--tw-line:#414145;--tw-ink:#efeff0;--tw-muted:#adb3bb}
+:global([data-phone-appearance="night"]) .app .accountGroup>.manageRow:last-child{background:transparent;color:var(--tw-ink)}
+:global([data-phone-appearance="night"]) .app .accountGroup>.manageRow:first-child::after,:global([data-phone-appearance="night"]) .app .accountGroup>.manageRow:last-child::before{border-color:#565a60}
+:global([data-phone-appearance="night"]) .app .manageRow small{color:#a6adb6}
+:global([data-phone-appearance="night"]) .app .manageRow button{color:#7ac8fa!important}
+:global([data-phone-appearance="night"]) .app .manageAvatarPreview{border-color:var(--tw-bg)}

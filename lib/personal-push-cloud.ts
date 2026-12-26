@@ -3,16 +3,16 @@ import {
   loadCloudBackupConfig,
   normalizeBackupUrl,
 } from "./cloud-backup/config";
+import { savePushCloudScheduled } from "./cloud-deploy-status";
 import { kvGet, kvRemove, kvSet, registerKvMigration } from "./kv-db";
 
 const PERSONAL_PUSH_STATE_KEY = "personal_push_cloud_state_v1";
-// 与 push-client 的账号订阅门控同一键；部署完成到独立订阅写入前必须保持关闭，
-// 即使用户中途关页也不会把任务发到一个尚无订阅的个人项目。
+// 仅用于系统通知的订阅缓存。
 const PUSH_SUBSCRIPTION_GATE_KEY = "push_account_subscribed_v1";
 export const PERSONAL_PUSH_GATEWAY_SLUG = "ai-phone-push";
 export const PERSONAL_PUSH_GENERATE_SLUG = "push-generate";
 export const PERSONAL_PUSH_SW_SCOPE = "/personal-push/";
-export const PERSONAL_PUSH_SCHEMA_VERSION = 3;
+export const PERSONAL_PUSH_SCHEMA_VERSION = 4;
 
 registerKvMigration(PERSONAL_PUSH_STATE_KEY);
 
@@ -72,6 +72,7 @@ export function isPersonalPushCloudActive(): boolean {
 
 export function disablePersonalPushCloud(): void {
   if (typeof window === "undefined") return;
+  void import("./cloud-reminder").then(m => m.stopCloudReminder()).catch(() => undefined);
   kvRemove(PERSONAL_PUSH_STATE_KEY);
 }
 
@@ -105,13 +106,18 @@ export async function personalPushFetch(
 /** 预约流量在个人云启用后直达用户 Supabase；未启用时保持原有站点通道。 */
 /** 在线开关个人云的每分钟任务扫描（网关函数直连数据库执行 cron 开关）。 */
 export async function setPersonalPushCloudScheduled(enabled: boolean): Promise<void> {
+  if ((loadPersonalPushCloudState()?.schemaVersion ?? 0) < PERSONAL_PUSH_SCHEMA_VERSION) {
+    throw new Error("请先重新部署离线推送或重新连接已升级的项目。");
+  }
+  const { state } = requirePersonalPushConfig();
   const res = await personalPushFetch("schedule", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enable: enabled }),
   });
-  const data = await res.json().catch(() => null) as { ok?: boolean; error?: string } | null;
-  if (!res.ok || !data?.ok) {
+  const data = await res.json().catch(() => null) as { ok?: boolean; error?: string; scheduled?: boolean } | null;
+  if (requirePersonalPushConfig().state.url !== state.url) throw new Error("当前云项目已切换，请重新检查开关。");
+  if (!res.ok || !data?.ok || data.scheduled !== enabled) {
     throw new Error(data?.error || `云函数返回 HTTP ${res.status}（旧版函数不支持在线开关，请到云服务部署里重新部署离线推送）`);
   }
 }
@@ -155,14 +161,18 @@ async function waitForPersonalPushHealth(
       ok?: boolean;
       error?: string;
       schemaVersion?: number;
+      scheduled?: boolean;
       capabilities?: string[];
     } : null;
     if (
       health?.ok
       && data?.ok === true
       && Number(data.schemaVersion) >= PERSONAL_PUSH_SCHEMA_VERSION
-      
-    ) return { ready: true };
+      && data.capabilities?.includes("offline-messages")
+    ) {
+      savePushCloudScheduled(data.scheduled === true);
+      return { ready: true };
+    }
     if (health?.ok && data?.ok === true) {
       lastError = "个人云离线推送版本较旧，请重新部署。";
       return { ready: false, error: lastError };
@@ -182,9 +192,9 @@ export type PersonalPushConnectOutcome =
  * 换设备重连：不重新部署、不需要 Access Token。
  * 用当前云备份配置（URL + service_role key）打一次既有网关函数的健康检查，
  * 通过就地恢复本机部署状态；函数不存在（404）或探测失败则维持未部署。
- * 旧版函数也接：基础离线推送可用，schemaVersion 如实记录。
+ * 旧版保留回收能力，升级后才能开启新预约。
  */
-export async function connectPersonalPushCloud(): Promise<PersonalPushConnectOutcome> {
+export async function connectPersonalPushCloud(refreshOnly = false): Promise<PersonalPushConnectOutcome> {
   const backup = loadCloudBackupConfig();
   if (!isCloudBackupConfigured(backup)) {
     throw new Error("请先填写并测试 Supabase 地址与 service_role key。");
@@ -206,15 +216,17 @@ export async function connectPersonalPushCloud(): Promise<PersonalPushConnectOut
     ok?: boolean;
     error?: string;
     schemaVersion?: number;
+    scheduled?: boolean;
     capabilities?: string[];
   };
   if (!(res.ok && data?.ok === true)) {
     return { status: "absent", error: data?.error || `健康检查返回 HTTP ${res.status}` };
   }
 
+  if ((refreshOnly && !isPersonalPushCloudActive()) || normalizeBackupUrl(loadCloudBackupConfig().url) !== url) return { status: "absent", error: "当前云项目已切换" };
   const reported = Number(data.schemaVersion);
-  const upToDate = reported >= PERSONAL_PUSH_SCHEMA_VERSION;
-  savePersonalPushState({
+  const upToDate = reported >= PERSONAL_PUSH_SCHEMA_VERSION && data.capabilities?.includes("offline-messages") === true;
+  if (!refreshOnly || loadPersonalPushCloudState()?.schemaVersion !== reported) savePersonalPushState({
     enabled: true,
     projectRef,
     url,
@@ -225,9 +237,10 @@ export async function connectPersonalPushCloud(): Promise<PersonalPushConnectOut
       ? reported
       : Math.min(Number.isSafeInteger(reported) ? reported : 2, PERSONAL_PUSH_SCHEMA_VERSION - 1),
   });
+  savePushCloudScheduled(upToDate && data.scheduled === true);
   return {
     status: "connected",
-    note: upToDate ? undefined : "云函数版本较旧：基础离线推送可用，建议重新部署升级（云端数据不受影响）。",
+    note: upToDate ? undefined : "请重新部署离线推送，再开启云端离线消息。旧版生成器无法正常生成。",
   };
 }
 
@@ -286,6 +299,7 @@ export async function deployPersonalPushCloud(accessToken: string): Promise<Pers
     schemaVersion: PERSONAL_PUSH_SCHEMA_VERSION,
   };
   savePersonalPushState(state);
+  savePushCloudScheduled(false);
   const health = await waitForPersonalPushHealth(url, backup.key.trim());
   state = {
     ...state,

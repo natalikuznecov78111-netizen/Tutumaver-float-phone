@@ -4,6 +4,12 @@ import { openIndexedDbAtLeast } from "./idb-open";
 
 export type MusicTrack = {
     id: string;
+    source?: "netease" | "qq" | "local";
+    platformId?: string;
+    preview?: boolean;
+    artistAliases?: string[];
+    qqExtra?: Record<string,string>;
+    translatedLyrics?: string;
     title: string;
     artist: string;
     album?: string;

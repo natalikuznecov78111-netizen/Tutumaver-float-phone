@@ -85,13 +85,14 @@ export function buildWeverseLiveMemory(
 
     const visibleComments = (live.comments || []).filter(row => watched(row.createdAt));
     const commentById = new Map(visibleComments.map(row => [row.id, row]));
-    const fanComments = visibleComments.filter(row => row.authorType === "fan");
+    const repliedIds=new Set((live.segments||[]).filter(row=>watched(row.createdAt)).flatMap(row=>row.replyToCommentIds||[]));
+    const fanComments = visibleComments.filter(row => row.authorType === "fan"&&!repliedIds.has(row.id));
     const sampleSize = Math.min(fanComments.length, 5);
     const sampledFanIds = new Set(Array.from({ length: sampleSize }, (_, index) =>
         fanComments[Math.floor((index + 0.5) * fanComments.length / sampleSize)].id));
     const facts: Witnessed[] = [...stageChanges];
     for (const row of visibleComments) {
-        if (row.authorType === "fan" && !sampledFanIds.has(row.id)) continue;
+        if (row.authorType === "fan" && !sampledFanIds.has(row.id)&&!repliedIds.has(row.id)) continue;
         const who = row.authorId === characterId ? "你" : row.authorName || (row.authorType === "user" ? "用户" : "观众");
         facts.push({ at: row.createdAt, text: `${displayTime(row.createdAt)} ${who}${row.authorType === "fan" ? "（普通观众，抽样）" : ""}留言：${compact(row.originalBody || row.body)}` });
     }
@@ -130,8 +131,9 @@ export function buildWeverseLiveMemory(
     return splitWeverseLiveMemory(entries).flatMap(({shared,entries:group})=>{
         const cached=live.memorySummaries?.[weverseLiveSummaryKey(characterId,shared)] ||
             live.memorySummaries?.[characterId];
-        if(cached?.shared===shared&&cached.fingerprint===weverseLiveFingerprint(group)&&cached.content.trim())
-            return [{...group[0],content:cached.content,shared}];
+        const content=cached?.draftOnly?cached.syncedContent?.trim():cached?.content.trim();
+        if(cached?.shared===shared&&content)
+            return [{...group[0],content,shared}];
         return [];
     });
 }

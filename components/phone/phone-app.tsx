@@ -1,4 +1,5 @@
 "use client";
+import { useAppBack } from "@/lib/back-navigation";
 import { DEFAULT_PHONE_RINGTONE } from "@/lib/default-notification-sounds";
 import {startPhoneAudio,setPhoneSpeaker,finishPhoneAudio,playPhoneAudio,hasNativePhoneAudio} from '@/lib/phone-audio';
 import {takePhoneOpening} from '@/lib/phone-opening';
@@ -36,7 +37,7 @@ import {
 } from "@/lib/phone-storage";
 import styles from "./phone-app.module.css";
 import { CommunicationSettings } from "@/components/communication-settings";
-import { communicationBusy, setCommunicationCallActive } from "@/lib/communication-policy";
+import { communicationBusy, communicationContactEnabled, setCommunicationCallActive } from "@/lib/communication-policy";
 import { PhoneFavoriteReplay } from "./phone-favorite-replay";
 
 const DEFAULT_CONTACT_AVATAR = "/images/default-contact-avatar.jpg";
@@ -76,6 +77,8 @@ export function PhoneApp({ onClose, onNotice }: { onClose: () => void; onNotice?
   const [query, setQuery] = useState("");
   const [recentFilter, setRecentFilter] = useState<"all" | "missed">("all");
   const [expandedFavoriteId, setExpandedFavoriteId] = useState<string | null>(null);
+  const closeHistory = () => setExpandedFavoriteId(null);
+  useAppBack(closeHistory, () => expandedFavoriteId !== null, 20);
   const [dial, setDial] = useState("");
   const [editingMe, setEditingMe] = useState(false);
   const [myNumberDraft, setMyNumberDraft] = useState(getUserPhoneNumber());
@@ -99,6 +102,7 @@ export function PhoneApp({ onClose, onNotice }: { onClose: () => void; onNotice?
   const startOutgoingRef = useRef<((characterId: string) => Promise<void>) | null>(null);
   const audioAbortRef = useRef<(() => void) | null>(null);
   const characters = useMemo(() => loadCharacters(), [revision]);
+  const enabledCharacters = useMemo(() => characters.filter(c => communicationContactEnabled("phone", c.id)), [characters, revision]);
   const calls = useMemo(() => loadPhoneState().calls, [revision]);
   const sms = useMemo(() => loadSms(), [revision]);
 
@@ -112,8 +116,8 @@ export function PhoneApp({ onClose, onNotice }: { onClose: () => void; onNotice?
   }, [activeCall?.phase, activeCall?.characterId, activeCall?.connectedAt]);
   useEffect(() => {
     const refresh = () => setRevision(v => v + 1);
-    window.addEventListener(PHONE_EVENT, refresh); window.addEventListener(SMS_EVENT, refresh); window.addEventListener(CHARACTERS_UPDATED_EVENT, refresh);
-    return () => { window.removeEventListener(PHONE_EVENT, refresh); window.removeEventListener(SMS_EVENT, refresh); window.removeEventListener(CHARACTERS_UPDATED_EVENT, refresh); };
+    window.addEventListener(PHONE_EVENT, refresh); window.addEventListener(SMS_EVENT, refresh); window.addEventListener(CHARACTERS_UPDATED_EVENT, refresh); window.addEventListener("communication-policy-updated", refresh);
+    return () => { window.removeEventListener(PHONE_EVENT, refresh); window.removeEventListener(SMS_EVENT, refresh); window.removeEventListener(CHARACTERS_UPDATED_EVENT, refresh); window.removeEventListener("communication-policy-updated", refresh); };
   }, []);
   useEffect(() => {
     if (!activeCall?.connectedAt || activeCall.phase !== "connected") return;
@@ -160,16 +164,19 @@ export function PhoneApp({ onClose, onNotice }: { onClose: () => void; onNotice?
   }, []);
 
   const startOutgoing = useCallback(async (characterId: string) => {
+    if (!communicationContactEnabled("phone", characterId)) { onNotice?.("此联系人未引入电话，请在电话设置中重新开启。"); return; }
     const number = getCharacterPhoneNumber(characterId);
     const call: ActiveCall = { id: phoneId(), characterId, number, direction: "outgoing", startedAt: Date.now(), phase: "ringing", transcript: [] };
     activeCallRef.current = call; setActiveCall(call); setElapsed(0); setBusy(true);
     const decision = await decidePhoneAnswer(characterId);
     if (!activeCallRef.current || activeCallRef.current.id !== call.id || activeCallRef.current.phase!=="ringing") return;
+    if (!communicationContactEnabled("phone", characterId)) { setBusy(false); finishCall("canceled"); return; }
     if (decision === "answer") {
-      setActiveCall(prev => prev ? { ...prev, phase: "connected", connectedAt: Date.now() } : prev); setBusy(false); return;
+      const connected: ActiveCall = { ...activeCallRef.current, phase: "connected", connectedAt: Date.now() };
+      activeCallRef.current = connected; setActiveCall(connected); setBusy(false); return;
     }
     setBusy(false); finishCall(decision === "busy" ? "busy" : decision === "decline" ? "declined" : "missed");
-  }, [finishCall]);
+  }, [finishCall, onNotice]);
 
   useEffect(() => { startOutgoingRef.current = startOutgoing; }, [startOutgoing]);
 
@@ -317,7 +324,7 @@ export function PhoneApp({ onClose, onNotice }: { onClose: () => void; onNotice?
       </div>
       {connected&&!uiHidden&&<div className={styles.phone039Conversation}>
         <div className={styles.phone039Transcript} ref={transcriptRef}>
-          <Call039Transcript lines={activeCall.transcript.map(line=>({id:line.id,role:line.role,kind:"speech" as const,
+          <Call039Transcript phoneBubbles menuClassName={styles.phone039Menu} lines={activeCall.transcript.map(line=>({id:line.id,role:line.role,kind:"speech" as const,
             text:line.original+(line.translated?" | "+line.translated:"")}))}
             playingId={playing039} onPlay={line=>{const current=activeCallRef.current?.transcript.find(x=>x.id===line.id);if(current)void replayLine039(current);}}
             onEdit={phone039Edit} onCommand={phone039Action}/>
@@ -348,25 +355,25 @@ export function PhoneApp({ onClose, onNotice }: { onClose: () => void; onNotice?
     </div>;
   }
 
-  const filteredChars = characters.filter(c => !query.trim() || `${aliasFor(c.id)} ${getCharacterPhoneNumber(c.id)}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const filteredChars = enabledCharacters.filter(c => !query.trim() || `${aliasFor(c.id)} ${getCharacterPhoneNumber(c.id)}`.toLowerCase().includes(query.trim().toLowerCase()));
   const filteredCalls = calls.filter(c => (recentFilter === "all" || c.status === "missed") && (!query.trim() || `${aliasFor(c.characterId)} ${c.number}`.toLowerCase().includes(query.trim().toLowerCase())));
   const favoriteCalls = calls.filter(c => c.favorite);
   const normalizedDial = dial.replace(/\D/g, "");
-  const dialCandidates = normalizedDial.length >= 2 ? characters.filter(c => {
+  const dialCandidates = normalizedDial.length >= 2 ? enabledCharacters.filter(c => {
     const number = getCharacterPhoneNumber(c.id);
     return number && number.replace(/\D/g, "").includes(normalizedDial);
   }).slice(0, 5) : [];
-  const matchDial = normalizedDial ? characters.find(c => getCharacterPhoneNumber(c.id).replace(/\D/g, "") === normalizedDial) : undefined;
+  const matchDial = normalizedDial ? enabledCharacters.find(c => getCharacterPhoneNumber(c.id).replace(/\D/g, "") === normalizedDial) : undefined;
 
   return <div className={styles.app}>
-    <header className={styles.header}><button className={styles.backButton} aria-label="返回桌面" title="返回桌面" onClick={onClose}><ChevronLeft size={22}/></button><span>电话</span><button className={styles.backButton} aria-label="电话设置" title="电话设置" onClick={()=>{setRingtoneDraft(loadPhoneState().ringtoneUrl || "");setRingtoneEnabled(loadPhoneState().ringtoneEnabled !== false);setShowPhoneSettings(true)}}><Settings2 size={19}/></button></header>
+    <header className={styles.header}><button className={styles.backButton} aria-label={expandedFavoriteId ? "返回通话列表" : "返回桌面"} title={expandedFavoriteId ? "返回通话列表" : "返回桌面"} onClick={expandedFavoriteId ? closeHistory : onClose}><ChevronLeft size={22}/></button><span>电话</span><button className={styles.backButton} aria-label="电话设置" title="电话设置" onClick={()=>{setRingtoneDraft(loadPhoneState().ringtoneUrl || "");setRingtoneEnabled(loadPhoneState().ringtoneEnabled !== false);setShowPhoneSettings(true)}}><Settings2 size={19}/></button></header>
     <main className={styles.main}>
-      {tab === "recents" && <section><div className={styles.segment}><button className={recentFilter==="all"?styles.activeSeg:undefined} onClick={()=>setRecentFilter("all")}>所有通话</button><button className={recentFilter==="missed"?styles.activeSeg:undefined} onClick={()=>setRecentFilter("missed")}>未接来电</button></div><h1>最近通话</h1><div className={styles.search}><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索" /></div><div className={styles.list}>{filteredCalls.map(call => <div className={styles.row} key={call.id} onClick={()=>startOutgoing(call.characterId)}><div className={styles.avatar}><img src={DEFAULT_CONTACT_AVATAR} alt=""/></div><div className={styles.rowText}><strong className={call.status === "missed" ? styles.missed : undefined}>{aliasFor(call.characterId)}</strong><span>{call.direction === "incoming" ? "来电" : "去电"}{call.status !== "completed" ? ` · ${call.status === "missed" ? "未接" : call.status === "busy" ? "忙线" : call.status === "declined" ? "已拒绝" : "已取消"}` : call.durationSec ? ` · ${fmtDuration(call.durationSec)}` : ""}</span></div><span className={styles.time}>{fmtRecent(call.startedAt)}</span><button className={styles.infoBtn} onClick={e=>{e.stopPropagation(); togglePhoneFavorite(call.id)}} aria-label={call.favorite ? "取消收藏" : "收藏通话"}><Star fill={call.favorite ? "currentColor" : "none"} size={17}/></button><button className={styles.deleteCallBtn} onClick={e=>{e.stopPropagation(); removePhoneCall(call.id)}} aria-label="删除通话记录"><Trash2 size={17}/></button></div>)}</div></section>}
+      {tab === "recents" && <section><div className={styles.segment}><button className={recentFilter==="all"?styles.activeSeg:undefined} onClick={()=>setRecentFilter("all")}>所有通话</button><button className={recentFilter==="missed"?styles.activeSeg:undefined} onClick={()=>setRecentFilter("missed")}>未接来电</button></div><h1>最近通话</h1><div className={styles.search}><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索" /></div><div className={styles.list}>{filteredCalls.map(call => <div className={styles.recentGroup} key={call.id}><div className={styles.row} onClick={()=>startOutgoing(call.characterId)}><div className={styles.avatar}><img src={DEFAULT_CONTACT_AVATAR} alt=""/></div><div className={styles.rowText}><strong className={call.status === "missed" ? styles.missed : undefined}>{aliasFor(call.characterId)}</strong><span>{call.direction === "incoming" ? "来电" : "去电"}{call.status !== "completed" ? ` · ${call.status === "missed" ? "未接" : call.status === "busy" ? "忙线" : call.status === "declined" ? "已拒绝" : "已取消"}` : call.durationSec ? ` · ${fmtDuration(call.durationSec)}` : ""}</span></div><span className={styles.time}>{fmtRecent(call.startedAt)}</span><button className={styles.infoBtn} onClick={e=>{e.stopPropagation(); togglePhoneFavorite(call.id)}} aria-label={call.favorite ? "取消收藏" : "收藏通话"}><Star fill={call.favorite ? "currentColor" : "none"} size={17}/></button><button className={styles.recentDetailBtn} onClick={e=>{e.stopPropagation();setExpandedFavoriteId(id=>id===call.id?null:call.id)}} aria-label="通话详情" aria-expanded={expandedFavoriteId===call.id} aria-controls={`phone-replay-${call.id}`}><MessageSquare size={17}/></button><button className={styles.deleteCallBtn} onClick={e=>{e.stopPropagation(); removePhoneCall(call.id)}} aria-label="删除通话记录"><Trash2 size={17}/></button></div>{expandedFavoriteId===call.id&&<PhoneFavoriteReplay key={call.id} call={call} name={aliasFor(call.characterId)} userName={resolveUserIdentity(call.characterId,"chat")?.name?.trim()||"我"} onUnfavorite={()=>togglePhoneFavorite(call.id)} onDelete={()=>{setExpandedFavoriteId(null);removePhoneCall(call.id)}}/>}</div>)}</div></section>}
       {tab === "contacts" && <section><h1>通讯录</h1><div className={styles.search}><Search size={17}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="搜索" /></div><button className={styles.meCard} onClick={()=>{setMyNumberDraft(getUserPhoneNumber());setEditingMe(true)}}><div className={styles.meAvatar}><img src={DEFAULT_CONTACT_AVATAR} alt=""/></div><div><strong>{resolveUserIdentity(characters[0]?.id || "", "chat")?.name || "我的名片"}</strong><span>{getUserPhoneNumber() || "点击填写我的电话号码"}</span></div></button><div className={styles.list}>{filteredChars.map(c=><div className={styles.row} key={c.id} onClick={()=>{setEditingCharacterId(c.id);setCharacterNumberDraft(getCharacterPhoneNumber(c.id));}}><div className={styles.avatar}><img src={DEFAULT_CONTACT_AVATAR} alt=""/></div><div className={styles.rowText}><strong>{aliasFor(c.id)}</strong><span>{getCharacterPhoneNumber(c.id)||"未设置号码 · 点击编辑"}</span></div><button className={styles.phoneMini} onClick={e=>{e.stopPropagation();startOutgoing(c.id)}} disabled={!getCharacterPhoneNumber(c.id)}><Phone size={18}/></button></div>)}</div></section>}
       {tab === "favorites" && <section><h1>个人收藏</h1><p className={styles.subtle}>点开回放，上下滑动查看双方的对话；滑到角色那句时播放已保存的语音。</p><div className={styles.list}>{favoriteCalls.map(call=><div className={styles.favoriteGroup} key={call.id}><div className={`${styles.favoriteCard} ${expandedFavoriteId===call.id ? styles.favoriteCardExpanded : ""}`}><div><strong>{aliasFor(call.characterId)}</strong><span>{new Date(call.startedAt).toLocaleString("zh-CN")} · {fmtDuration(call.durationSec)}</span></div><button onClick={()=>setExpandedFavoriteId(id=>id===call.id?null:call.id)} aria-expanded={expandedFavoriteId===call.id} aria-controls={`phone-replay-${call.id}`}>{expandedFavoriteId===call.id?"收起":"回放"}</button>{expandedFavoriteId!==call.id && <><button onClick={()=>togglePhoneFavorite(call.id)} aria-label="取消收藏"><Star fill="currentColor" size={18}/></button><button className={styles.favoriteDelete} onClick={()=>removePhoneCall(call.id)} aria-label="删除通话记录"><Trash2 size={18}/></button></>}</div>{expandedFavoriteId===call.id && <PhoneFavoriteReplay call={call} name={aliasFor(call.characterId)} userName={resolveUserIdentity(call.characterId, "chat")?.name?.trim() || "我"} onUnfavorite={()=>{setExpandedFavoriteId(null);togglePhoneFavorite(call.id)}} onDelete={()=>{setExpandedFavoriteId(null);removePhoneCall(call.id)}} />}</div>)}</div></section>}
       {tab === "keypad" && <section className={styles.keypadPage}><div className={styles.dialDisplay}>{dial || " "}</div><button className={styles.addNumber}>添加号码</button>{dialCandidates.length > 0 && !matchDial && <div className={styles.dialSuggestions}>{dialCandidates.map(c=><button key={c.id} onClick={()=>setDial(getCharacterPhoneNumber(c.id))}><span className={styles.suggestionAvatar}><img src={DEFAULT_CONTACT_AVATAR} alt=""/></span><span><strong>{aliasFor(c.id)}</strong><small>{getCharacterPhoneNumber(c.id)}</small></span></button>)}</div>}{matchDial && <div className={styles.dialMatch}>{aliasFor(matchDial.id)} · {getCharacterPhoneNumber(matchDial.id)}</div>}<div className={styles.keypad}>{[["1",""],["2","ABC"],["3","DEF"],["4","GHI"],["5","JKL"],["6","MNO"],["7","PQRS"],["8","TUV"],["9","WXYZ"],["*",""],["0","+"],["#",""]].map(([n,l])=><button key={n} onClick={()=>setDial(v=>v+n)}><strong>{n}</strong><span>{l}</span></button>)}</div><div className={styles.keypadBottom}><span/><button className={styles.callKey} disabled={!matchDial} onClick={()=>matchDial&&startOutgoing(matchDial.id)}><Phone/></button><button className={styles.deleteKey} onClick={()=>setDial(v=>v.slice(0,-1))}><Delete/></button></div></section>}
     </main>
-    <nav className={styles.tabs}><button className={tab==="favorites"?styles.selected:undefined} onClick={()=>setTab("favorites")}><Star/><span>个人收藏</span></button><button className={tab==="recents"?styles.selected:undefined} onClick={()=>setTab("recents")}><Clock3/><span>最近通话</span></button><button className={tab==="contacts"?styles.selected:undefined} onClick={()=>setTab("contacts")}><ContactRound/><span>通讯录</span></button><button className={tab==="keypad"?styles.selected:undefined} onClick={()=>setTab("keypad")}><Keyboard/><span>拨号键盘</span></button></nav>
+    <nav className={styles.tabs}><button className={tab==="favorites"?styles.selected:undefined} onClick={()=>{closeHistory();setTab("favorites");}}><Star/><span>个人收藏</span></button><button className={tab==="recents"?styles.selected:undefined} onClick={()=>{closeHistory();setTab("recents");}}><Clock3/><span>最近通话</span></button><button className={tab==="contacts"?styles.selected:undefined} onClick={()=>{closeHistory();setTab("contacts");}}><ContactRound/><span>通讯录</span></button><button className={tab==="keypad"?styles.selected:undefined} onClick={()=>{closeHistory();setTab("keypad");}}><Keyboard/><span>拨号键盘</span></button></nav>
     {showPhoneSettings && <div className={styles.modal} role="dialog" aria-modal="true" aria-label="电话设置"><div className={styles.modalCard}><button className={styles.modalClose} onClick={()=>setShowPhoneSettings(false)} aria-label="关闭"><X/></button><h2>电话设置</h2><CommunicationSettings channel="phone"/><label className={styles.settingsToggleRow}><span>来电声音</span><input className={styles.settingsSwitch} type="checkbox" role="switch" aria-label="来电声音" checked={ringtoneEnabled} onChange={e=>setRingtoneEnabled(e.target.checked)}/></label><AudioSourcePicker defaultValue={DEFAULT_PHONE_RINGTONE} label="来电铃声" value={ringtoneDraft} onChange={setRingtoneDraft} onNotice={onNotice} defaultHint="保存后生效；恢复默认后使用电话的内置来电铃声。"/><button className={styles.saveBtn} onClick={()=>{const url=ringtoneDraft.trim();if(url && !isRingtoneSource(url)){onNotice?.("请填写 http 或 https 音频地址");return;}const next=loadPhoneState();next.ringtoneUrl=url;next.ringtoneEnabled=ringtoneEnabled;savePhoneState(next);setShowPhoneSettings(false)}}>保存</button></div></div>}
     {editingMe && <div className={styles.modal}><div className={styles.modalCard}><button className={styles.modalClose} onClick={()=>setEditingMe(false)}><X/></button><h2>我的名片</h2><label>电话号码<input value={myNumberDraft} onChange={e=>setMyNumberDraft(e.target.value)} placeholder="例如 +86 138 0000 0000"/></label><p className={styles.modalHint}>这里与 SMS 的真实号码共用同一份数据，保存后两边同步。</p><button className={styles.saveBtn} onClick={()=>{setUserPhoneNumber(myNumberDraft);setEditingMe(false)}}>保存</button></div></div>}
     {editingCharacterId && <div className={styles.modal}><div className={styles.modalCard}><button className={styles.modalClose} onClick={()=>setEditingCharacterId(null)}><X/></button><h2>{aliasFor(editingCharacterId)}</h2><label>电话号码<input value={characterNumberDraft} onChange={e=>setCharacterNumberDraft(e.target.value.replace(/\D/g, ""))} placeholder="输入角色电话号码"/></label><p className={styles.modalHint}>Phone 与 SMS 共用这个号码；在任一处修改，另一边都会同步显示。</p><button className={styles.saveBtn} onClick={()=>{setCharacterPhoneNumber(editingCharacterId,characterNumberDraft);setEditingCharacterId(null)}}>保存</button></div></div>}

@@ -1,0 +1,22 @@
+const fs=require('node:fs'),assert=require('node:assert/strict'),ts=require('typescript');
+const source=fs.readFileSync('lib/memory-display-order.ts','utf8');
+const mod={exports:{}};new Function('require','module','exports',ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(require,mod,mod.exports);
+const {orderMemoryForDisplay,memoryDisplayDate}=mod.exports;
+const e=(id,occurredFrom,createdAt,meta={},type="long_term")=>({id,type,characterId:"role",createdAt,updatedAt:"2027-05-01T00:00:00Z",metadata:{occurredFrom,...meta}});
+const old=e("old","2026-01","2026-12-25T03:00:00Z"), recent=e("recent","2026-12-24","2026-12-23T12:00:00Z");
+const fallback=e("new",undefined,"2026-12-25T12:00:00Z");
+const parts=[e("p2","2026-12-21","2026-12-22T12:00:00Z",{splitParentId:"p",splitTotal:2,splitPart:1}),e("p1","2026-12-20","2026-12-22T12:00:00Z",{splitParentId:"p",splitTotal:2,splitPart:0})];
+const legacy=e("legacy",undefined,"2026-12-25T12:00:00Z",{timeSpan:"2026-11-15T01:00:00Z ~ 2026-11-16T01:00:00Z"});
+const cases=[old,...parts,recent,legacy,fallback];const snapshot=JSON.stringify(cases);
+assert.deepEqual(orderMemoryForDisplay(cases).map(r=>r.entry.id),["new","recent","p1","p2","legacy","old"]);
+assert.equal(JSON.stringify(cases),snapshot);
+assert.equal(memoryDisplayDate(e("bad","2026-02-31","2026-12-25T12:00:00Z")),"2026-12-25");
+assert.equal(memoryDisplayDate(old),"2026-01");
+assert.deepEqual(orderMemoryForDisplay(cases.map(r=>({...r,type:"core"}))).map(r=>r.entry.id),["new","recent","p1","p2","legacy","old"]);
+const css=fs.readFileSync('styles/chat.css','utf8');
+assert(css.includes('.offline-archive-list { flex-shrink:0 !important;'));
+assert(css.includes('touch-action:pan-y;overscroll-behavior:contain'));
+const page=fs.readFileSync('components/memory/memory-bank-page.tsx','utf8');
+assert(page.includes('orderMemoryForDisplay('));
+if(fs.existsSync('components/memory/memory-browser.tsx')){const browser=fs.readFileSync('components/memory/memory-browser.tsx','utf8');assert(browser.includes('orderMemoryForDisplay(rows)'));assert(browser.includes('orderMemoryForDisplay(rows.map('));}
+console.log("Archive scroll contract and memory display order PASS");

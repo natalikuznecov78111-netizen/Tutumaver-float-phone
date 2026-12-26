@@ -1,11 +1,13 @@
 "use client";
 import { VinylLyricsWidget } from "./vinyl-lyrics-widget";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { WidgetInstance, WidgetType } from "@/lib/widget-types";
 import { WIDGET_SIZE_CELLS, WIDGET_CATALOG } from "@/lib/widget-types";
 import { useMusicPlayerOptional } from "@/lib/music-context";
+import { alignMusicLyrics } from "@/lib/music-lyrics";
+import { activeVinylLyric } from "@/lib/vinyl-lyrics";
 import { resolveUserIdentity } from "@/lib/settings-storage";
 import { ContentDialog } from "@/components/ui/modal";
 import { getMascotState, activateMascot, subscribeMascot } from "@/lib/mascot-state";
@@ -981,7 +983,11 @@ function MusicWidget({
   const isPlaying = player?.isPlaying ?? false;
   const currentTime = player?.currentTime ?? 0;
   const duration = player?.duration ?? 0;
-  const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const progress = duration > 0 ? Math.max(0,Math.min(100,currentTime/duration*100)) : 0;
+  const lyrics = useMemo(()=>alignMusicLyrics(track?.lyrics||"",track?.translatedLyrics||"").filter(line=>line.text),[track?.lyrics,track?.translatedLyrics]);
+  const active = lyrics[activeVinylLyric(lyrics,currentTime)];
+  const subtitleMode = config?.subtitleMode === "original" || config?.subtitleMode === "translated" ? config.subtitleMode : "artist";
+  const subtitle = subtitleMode === "original" ? active?.text : subtitleMode === "translated" ? active?.translation || active?.text : track?.artist;
 
   const customTitle = typeof config?.placeholderTitle === "string" ? config.placeholderTitle : "";
   const customArtist = typeof config?.placeholderArtist === "string" ? config.placeholderArtist : "";
@@ -991,12 +997,14 @@ function MusicWidget({
   const [showEdit, setShowEdit] = useState(false);
   const [editTitle, setEditTitle] = useState(customTitle);
   const [editArtist, setEditArtist] = useState(customArtist);
+  const [editSubtitle,setEditSubtitle] = useState(subtitleMode);
 
   function handlePlaceholderClick(e: React.MouseEvent) {
-    if (track) return; // has real track, don't edit
+    if (!onConfigChange) return;
     e.stopPropagation();
     setEditTitle(customTitle);
     setEditArtist(customArtist);
+    setEditSubtitle(subtitleMode);
     setShowEdit(true);
   }
 
@@ -1005,31 +1013,20 @@ function MusicWidget({
       ...config,
       placeholderTitle: editTitle.trim(),
       placeholderArtist: editArtist.trim(),
+      subtitleMode: editSubtitle,
     });
     setShowEdit(false);
   }
 
   return (
     <>
-      <div className="wg-music" onClick={() => player?.openFullPlayer()}>
-        <div className="wg-music-disc" {...(isPlaying ? { "data-spinning": "" } : {})}>
-          <div className="wg-music-disc-inner">
-            {track?.coverUrl ? (
-              <img src={track.coverUrl} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%" }} />
-            ) : (
-              <svg viewBox="0 0 80 80" className="wg-music-disc-svg">
-                <circle cx="40" cy="40" r="38" fill="rgba(0,0,0,0.06)" />
-                <circle cx="40" cy="40" r="28" fill="none" stroke="rgba(0,0,0,0.06)" strokeWidth="0.5" />
-                <circle cx="40" cy="40" r="18" fill="none" stroke="rgba(0,0,0,0.06)" strokeWidth="0.5" />
-                <circle cx="40" cy="40" r="8" fill="rgba(0,0,0,0.08)" />
-                <circle cx="40" cy="40" r="3" fill="rgba(0,0,0,0.12)" />
-              </svg>
-            )}
-          </div>
-        </div>
+      <div className="wg-music wg-apple-music" onClick={() => player?.openFullPlayer()}>
+        <button type="button" className="wg-apple-cover" aria-label="打开音乐播放器" onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();player?.openFullPlayer();}}>
+          {track?.coverUrl?<img src={track.coverUrl} alt="专辑封面"/>:<svg viewBox="0 0 32 32" width="36" height="36" fill="currentColor" aria-hidden="true"><path d="M11 8.5 25 5v15.5a4.5 4 0 1 1-2.5-3.6V11l-9 2.25V24a4.5 4 0 1 1-2.5-3.6Z"/></svg>}
+        </button>
         <div className="wg-music-info">
-          <span className="wg-music-title" onClick={!track ? handlePlaceholderClick : undefined}>{track?.title ?? placeholderTitle}</span>
-          <span className="wg-music-artist" onClick={!track ? handlePlaceholderClick : undefined}>{track?.artist ?? placeholderArtist}</span>
+          <span className="wg-music-title" onClick={handlePlaceholderClick}>{track?.title ?? placeholderTitle}</span>
+          <span className="wg-music-artist" onClick={handlePlaceholderClick}>{track ? subtitle || track.artist : placeholderArtist}</span>
           <div className="wg-music-progress">
             <div className="wg-music-bar">
               <div className="wg-music-bar-fill" style={{ width: `${progress}%` }} />
@@ -1039,18 +1036,18 @@ function MusicWidget({
               <span>{formatTime(duration)}</span>
             </div>
           </div>
-          <div className="wg-music-controls">
-            <button type="button" onClick={(e) => { e.stopPropagation(); player?.prev(); }}>
+          <div className="wg-music-controls" onPointerDown={e=>e.stopPropagation()}>
+            <button type="button" aria-label="上一首" onClick={(e) => { e.stopPropagation(); player?.prev(); }}>
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="19,20 9,12 19,4" /><line x1="5" y1="19" x2="5" y2="5" /></svg>
             </button>
-            <button type="button" className="wg-music-play-btn" onClick={(e) => { e.stopPropagation(); player?.togglePlay(); }}>
+            <button type="button" className="wg-music-play-btn" aria-label={isPlaying?"暂停":"播放"} onClick={(e) => { e.stopPropagation(); player?.togglePlay(); }}>
               {isPlaying ? (
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
               ) : (
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7L8 5z" /></svg>
               )}
             </button>
-            <button type="button" onClick={(e) => { e.stopPropagation(); player?.next(); }}>
+            <button type="button" aria-label="下一首" onClick={(e) => { e.stopPropagation(); player?.next(); }}>
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="5,4 15,12 5,20" /><line x1="19" y1="5" x2="19" y2="19" /></svg>
             </button>
           </div>
@@ -1078,6 +1075,8 @@ function MusicWidget({
             placeholder={"\u70B9\u51FB\u64AD\u653E\u97F3\u4E50"}
             style={{ width: "100%" }}
           />
+          <label className="ts-13 block mt-3 mb-1">播放时副标题</label>
+          <select className="ui-input w-full" value={editSubtitle} onChange={e=>setEditSubtitle(e.target.value as typeof editSubtitle)}><option value="artist">歌手</option><option value="original">原文歌词</option><option value="translated">翻译歌词</option></select>
         </ContentDialog>,
         document.querySelector(".phone-shell") ?? document.body
       )}

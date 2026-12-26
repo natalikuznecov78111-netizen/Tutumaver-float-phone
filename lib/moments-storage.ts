@@ -130,6 +130,13 @@ export function updateMomentPost(postId: string, patch: Partial<MomentPost>): Mo
     return updated;
 }
 
+export function markMomentMemoryCounted(postId:string,characterId:string,batchKey="initial"):boolean {
+    const post=loadMomentPosts().find(p=>p.id===postId);if(!post)return false;
+    const existing=post.memoryCountedBatches?.[characterId]||[];
+    if(existing.includes(batchKey)||(batchKey==="initial"&&post.memoryCountedBy?.includes(characterId)))return false;
+    updateMomentPost(postId,{memoryCountedBy:batchKey==="initial"?[...new Set([...(post.memoryCountedBy||[]),characterId])]:post.memoryCountedBy,memoryCountedBatches:{...post.memoryCountedBatches,[characterId]:[...existing,batchKey]}});return true;
+}
+
 export function deleteMomentPost(postId: string): void {
     _postsCache = loadMomentPosts().filter(p => p.id !== postId);
     dbDeletePost(postId);

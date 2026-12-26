@@ -1,8 +1,12 @@
 import { recordErrorDiagnostic } from "./error-diagnostics";
+import { splitOfflineInput, offlineHistoryBudget, isCurrentOfflineInput, getOfflineInputRequirement, protectOfflineInputRequest } from "./offline-input-integrity";
+import { getOnlineInputRequirement, resolveOnlineInputIds, withOnlineInputActivation, type OnlineInputRequirement } from "./online-input-integrity";
+import {nativeOnlineVoice} from './native-online-voice';
 import {imagePromptLanguageInstruction} from './image-prompt-language';
 import { MUSIC_SHARE_FORMAT_INSTRUCTION } from "./music-share-format";
 import {inspectionIntentInstruction,extractInspectionIntent,inspectionStreamFilter} from './phone-inspection-settings';
 import {phoneKnowledge,applyPhoneControl,phoneTextStream} from "./checkphone-access";
+import { makePrivateAccessLogRedactor, privateAccessDemand, PRIVATE_ACCESS_MARKER, worldlineFocusWithoutPrivateAccess } from "./private-access-context";
 import { offlineSpeechInstruction } from "./offline-dialogue";
 import {followUpIntentInstruction,extractFollowUpIntent} from "./follow-up-intent";
 import { CHARACTER_REMARK_LANGUAGE_INSTRUCTION } from "./social-language-instructions";
@@ -74,7 +78,8 @@ import {
     type LlmToolCallDelta,
     type LlmToolDefinition,
 } from "./llm-provider-adapter";
-import { setDebugPromptSnapshot, type DebugPromptSnapshot } from "./debug-store";
+
+import { setDebugPromptSnapshot, beginDebugTokenRound, finishDebugTokenRound, failDebugTokenRound, mergeDebugStreamUsage, type DebugTokenUsage, type DebugPromptSnapshot } from "./debug-store";
 import { extractFinishReason } from "./api-helpers";
 import { fetchLlmPayload } from "./llm-http";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
@@ -371,13 +376,22 @@ function stripVisionPromptImageData(msg: ChatMessage): ChatMessage {
     return { ...msg, mediaUrl: undefined };
 }
 
-export function applyVisionImagePromptLimit(history: ChatMessage[], limitValue: unknown): ChatMessage[] {
-    const limit = normalizeVisionImagePromptLimit(limitValue);
-    let remaining = limit;
-
+export function applyVisionImagePromptLimit(history: ChatMessage[], limitValue: unknown, protectedOnlineInputIds?: ReadonlySet<string>): ChatMessage[] {
+    let remaining = normalizeVisionImagePromptLimit(limitValue);
+    // New photos have priority over historical photos, never over the user's explicit visual cap.
+    // At a cap of zero, even newly submitted photos only use the existing text card representation.
+    const chosenCurrentImages = new Set<string>();
+    if (protectedOnlineInputIds?.size) {
+        for (let index = history.length - 1; index >= 0 && remaining > 0; index -= 1) {
+            const msg = history[index];
+            if (!protectedOnlineInputIds.has(msg.id) || !isVisionPromptImageMessage(msg) || !hasVisionPromptImageData(msg)) continue;
+            chosenCurrentImages.add(msg.id);
+            remaining -= 1;
+        }
+    }
     for (let index = history.length - 1; index >= 0; index -= 1) {
         const msg = history[index];
-        if (!isVisionPromptImageMessage(msg) || !hasVisionPromptImageData(msg)) continue;
+        if (chosenCurrentImages.has(msg.id) || !isVisionPromptImageMessage(msg) || !hasVisionPromptImageData(msg)) continue;
         if (remaining > 0) {
             remaining -= 1;
             continue;
@@ -393,11 +407,14 @@ export function applyVisionImagePromptLimit(history: ChatMessage[], limitValue: 
 
 export type DebugPromptRequestOptions = {
     appId?: string;
+    operation?: string;
     appTags?: string[];
     debugSessionId?: string;
 };
 
 type ChatPromptBuildOptions = {
+    /** Only provided by an online Chat reply entry, never by auto-followup/tool continuation. */
+    currentOnlineInputIds?: readonly string[];
     /** Per-call output contract; appended only to this request, never persisted as conversation history. */
     callFormatInstruction?: string;
     followUpCount?: number;
@@ -406,9 +423,11 @@ type ChatPromptBuildOptions = {
     timedWakeIntent?: string;
     periodCareContext?: string;
     appId?: string;
+    operation?: string;
     appTags?: string[];
     attachedImages?: string[];
     excludeOfflineSessionId?: string;
+    excludeRecentEntryIds?: string[];
     promptProfile?: CustomAppPromptProfile;
     extraWorldBookIds?: string[];
     worldBookActivationContext?: string;
@@ -557,6 +576,7 @@ export function appendEmptyGenerateGuardMessage(
     history: ChatMessage[],
 ): void {
     if (!shouldApplyEmptyGenerateGuard(config)) return;
+    if (history.some(message => message.role === "user" && message.offlineCurrentInput === true)) return;
 
     // 判定用户这次是否真的输入了新消息：看原始对话 history 的末尾，而不是组装后的 messages。
     // 原因：预设里 role=assistant 的条目（例如「模型输出格式」放在 chatHistory 标记之后）会以
@@ -588,6 +608,8 @@ export function publishDebugPromptSnapshot(params: {
     options?: DebugPromptRequestOptions;
     requestKind: "completion" | "native-tools" | "native-tools-stream";
     tools?: LlmToolDefinition[];
+    actualRequest?: boolean;
+    
 }): DebugPromptSnapshot {
     const { request, config, preset, meta, options, requestKind, tools } = params;
     const snapshot: DebugPromptSnapshot = {
@@ -598,14 +620,20 @@ export function publishDebugPromptSnapshot(params: {
         providerKind: request.providerKind,
         model: config.defaultModel,
         appId: options?.appId ?? "chat",
+        operation: options?.operation,
         appTags: options?.appTags,
         sessionId: options?.debugSessionId,
         characterName: meta?.characterName,
         presetName: preset?.name || "默认预设",
         messages: debugMessagesFromRequest(request),
+        
         tools: tools?.map(tool => ({ name: tool.name, description: tool.description })),
+        toolPayload: request.body.tools ? JSON.stringify(request.body.tools, null, 2) : undefined,
     };
-    if (typeof window !== "undefined") setDebugPromptSnapshot(snapshot);
+    if (typeof window !== "undefined") {
+        setDebugPromptSnapshot(snapshot);
+        if (params.actualRequest) beginDebugTokenRound(snapshot, tools, request.messagesForLog);
+    }
     return snapshot;
 }
 
@@ -628,7 +656,7 @@ async function applyChatPluginLlmRequest<T extends { role: string }>(
     purpose: string,
     sessionId?: string,
 ): Promise<{ messages: T[]; preset: PresetConfig | null }> {
-    messages=[{role:"system",content:imagePromptLanguageInstruction()} as unknown as T,...messages];
+    messages=[{role:"system",content:nativeOnlineVoice(purpose)+"\n"+imagePromptLanguageInstruction()} as unknown as T,...messages];
     if (typeof window === "undefined") return { messages, preset };
     const payload = await runChatPluginTransform("llm.request", {
         messages: messages as unknown as LlmRequestPayload["messages"],
@@ -783,6 +811,7 @@ async function readSseStream(
     providerKind: ChatCompletionStreamResult["providerKind"],
     callbacks?: ChatCompletionStreamCallbacks,
     stripTimestamps = true,
+    onUsage?: (usage: unknown) => void,
 ): Promise<{ content: string; rawResponse: string }> {
     if (!response.body) throw new ChatEngineError("流式响应没有 body。");
     const reader = response.body.getReader();
@@ -800,6 +829,7 @@ async function readSseStream(
     // 容错解析：中转把长 JSON 行切开时做碎片重组，不再静默丢增量（见 sse-json.ts）
     const sseParser = createSseJsonParser();
     const handleParsed = async (parsed: unknown) => {
+        onUsage?.(parsed);
         const parts = parseProviderStreamDelta(providerKind, parsed);
         if (parts.reasoning) {
             await callbacks?.onReasoningDelta?.(parts.reasoning);
@@ -859,22 +889,28 @@ export async function sendLLMStreamRequest(
         skipTimestampStrip?: boolean;
         includeReasoning?: boolean;
         appId?: string;
+    operation?: string;
         translationCharacterId?: string;
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
         signal?: AbortSignal;
+        
     },
     callbacks?: ChatCompletionStreamCallbacks,
 ): Promise<ChatCompletionStreamResult> {
+    const requiredOfflineInput = getOfflineInputRequirement(messages);
+    const onlineInputRequirement = getOnlineInputRequirement(messages);
     const pluginPurpose = options?.appId ?? "chat";
+
     const phoneOwner = pluginPurpose === "chat" ? (options?.debugSessionId ? loadChatSessions().find(x=>x.id===options.debugSessionId&&!x.isGroup)?.contactId : loadCharacters().find(x=>x.name===meta?.characterName)?.id) : undefined;
-    if(phoneOwner) messages=[...messages,{role:"system",content:phoneKnowledge(phoneOwner)}];
+    const reconciliation = phoneOwner ? phoneKnowledge(phoneOwner, true, { phone: false, city: false, reconciliation: true }) : "";
+    if (reconciliation) messages = [...messages, { role: "system", content: reconciliation }];
 
     if(phoneOwner&&callbacks?.onDelta){const emit=callbacks.onDelta;callbacks={...callbacks,onDelta:phoneTextStream(emit)};}
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
-    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: afterPlugins.messages.map(m => typeof m.content === "string" ? m.content : "").join("\n").slice(-3000) });
+    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: worldlineFocusWithoutPrivateAccess(afterPlugins.messages) });
     const worldlineMessages = worldlineContext ? [{ role: "system" as const, content: worldlineContext }, ...afterPlugins.messages] : afterPlugins.messages;
     const originalOnDelta = callbacks?.onDelta;
     const pluginCallbacks: ChatCompletionStreamCallbacks | undefined = callbacks ? {
@@ -885,8 +921,9 @@ export async function sendLLMStreamRequest(
         },
     } : undefined;
     const requestMessages = toLlmRequestMessages(worldlineMessages);
-    const request = buildProviderRequest(config, effectivePreset, requestMessages, { stream: true });
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
+    const request = protectOfflineInputRequest(buildProviderRequest(config, effectivePreset, requestMessages, { stream: true, onlineInputRequirement }), requiredOfflineInput);
+    const tokenSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion", actualRequest: true });
+    const hideAccessInLog = makePrivateAccessLogRedactor(request.messagesForLog);
     const llmAbort = new AbortController();
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
@@ -895,7 +932,7 @@ export async function sendLLMStreamRequest(
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Stream Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Stream Error ${response.status}: ${hideAccessInLog(errorText)}`);
         }
         // 流式路径收集思维链原文：readSseStream 只通过 onReasoningDelta 回调透传，
         // 不额外包一层的话日志里就只有清洗后的回复正文，思维链被吞。
@@ -908,7 +945,9 @@ export async function sendLLMStreamRequest(
                 await (pluginCallbacks ?? callbacks)?.onReasoningDelta?.(text);
             },
         };
-        const { content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip);
+        let streamUsage: DebugTokenUsage = {};
+        const { content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip, value => { streamUsage = mergeDebugStreamUsage(streamUsage, value); });
+        finishDebugTokenRound(tokenSnapshot.id, streamUsage, streamedContent + streamedReasoning);
         if (!streamedContent.trim()) {
             throw new ChatEngineError("流式响应没有解析到文本增量。");
         }
@@ -922,15 +961,15 @@ export async function sendLLMStreamRequest(
         // in the "底层调用大模型日志" panel. reasoning 单独存思维链原文，供「查看原始」直接展示。
         const sanitizedMessages = request.messagesForLog.map(m => ({
             ...m,
-            content: typeof m.content === "string" ? m.content : "[vision: 含图片的多模态消息]",
+            content: typeof m.content === "string" ? hideAccessInLog(m.content) : "[vision: 含图片的多模态消息]",
         }));
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
             model: config.defaultModel,
             messages: sanitizedMessages,
-            rawResponse: rawOutput,
-            reasoning: streamedReasoning.trim() || undefined,
+            rawResponse: hideAccessInLog(rawOutput),
+            reasoning: hideAccessInLog(streamedReasoning.trim()) || undefined,
         });
 
         if (!options?.skipOutputRegex) {
@@ -946,12 +985,13 @@ export async function sendLLMStreamRequest(
         }
         return { content: rawOutput, rawResponse, providerKind: request.providerKind };
     } catch (error: unknown) {
+        failDebugTokenRound(tokenSnapshot.id, options?.signal?.aborted);
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
             if (options?.signal?.aborted) throw error;
             throw new ChatEngineError("AI 流式回复超时（500秒），请重试。");
         }
         if (error instanceof ChatEngineError) throw error;
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = hideAccessInLog(error instanceof Error ? error.message : String(error));
         throw new ChatEngineError(`Stream Network Error connecting to AI Provider: ${detail}`);
     } finally {
         clearTimeout(llmTimeout);
@@ -974,29 +1014,38 @@ export async function sendLLMRequest(
         skipWorldline?: boolean;
         beforeTimestamp?: string;
         includeReasoning?: boolean;
+        /** This operation returns a raw fictional phone code. Redact diagnostics only. */
+        privateAccessCodeResponse?: boolean;
         /** 供调用方捕获模型思维链（reasoning）内容，不影响返回文本 */
         onReasoning?: (text: string) => void;
         /** Optional metadata for structured-output diagnostics; no raw content is exposed. */
         onResponseMeta?: (meta: { finishReason?: string; blockReason?: string; refusal?: boolean }) => void;
         appId?: string;
+    operation?: string;
         translationCharacterId?: string;
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
         signal?: AbortSignal;
+        
     },
 ): Promise<string> {
+    const requiredOfflineInput = getOfflineInputRequirement(messages);
+    const onlineInputRequirement = getOnlineInputRequirement(messages);
     const pluginPurpose = options?.appId ?? "chat";
+
     const phoneOwner = pluginPurpose === "chat" ? (options?.debugSessionId ? loadChatSessions().find(x=>x.id===options.debugSessionId&&!x.isGroup)?.contactId : loadCharacters().find(x=>x.name===meta?.characterName)?.id) : undefined;
-    if(phoneOwner) messages=[...messages,{role:"system",content:phoneKnowledge(phoneOwner)}];
+    const reconciliation = phoneOwner ? phoneKnowledge(phoneOwner, true, { phone: false, city: false, reconciliation: true }) : "";
+    if (reconciliation) messages = [...messages, { role: "system", content: reconciliation }];
 
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
-    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: afterPlugins.messages.map(m => typeof m.content === "string" ? m.content : "").join("\n").slice(-3000) });
+    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: worldlineFocusWithoutPrivateAccess(afterPlugins.messages) });
     const worldlineMessages = worldlineContext ? [{ role: "system" as const, content: worldlineContext }, ...afterPlugins.messages] : afterPlugins.messages;
     const requestMessages = toLlmRequestMessages(worldlineMessages);
-    const request = buildProviderRequest(config, effectivePreset, requestMessages);
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
+    const request = protectOfflineInputRequest(buildProviderRequest(config, effectivePreset, requestMessages, { onlineInputRequirement }), requiredOfflineInput);
+    const tokenSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion", actualRequest: true });
+    const hideAccessInLog = makePrivateAccessLogRedactor(request.messagesForLog, options?.privateAccessCodeResponse === true);
     const requestBodyJson = JSON.stringify(request.body);
     const requestBodySize = requestBodyJson.length;
     const requestTokenEstimate = Math.ceil(requestBodySize / 3);
@@ -1033,9 +1082,9 @@ export async function sendLLMRequest(
 
         if (!response.ok) {
             const errorText = await response.text();
-            recordErrorDiagnostic({operation:diagnosticOperation,error:`API Error ${response.status}`,status:response.status,actualReturn:errorText});
+            recordErrorDiagnostic({operation:diagnosticOperation,error:`API Error ${response.status}`,status:response.status,actualReturn:hideAccessInLog(errorText)});
             diagnosticFailureRecorded = true;
-            throw new ChatEngineError(`API Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Error ${response.status}: ${hideAccessInLog(errorText)}`);
         }
 
         const responseText = await response.text();
@@ -1043,12 +1092,13 @@ export async function sendLLMRequest(
         try { data = JSON.parse(responseText); }
         catch (error) {
             recordErrorDiagnostic({operation:diagnosticOperation,category:"parse",error:"模型接口返回不是合法 JSON",
-                expectedFormat:"API 标准 JSON 对象",actualReturn:responseText,
-                parseFailure:error instanceof Error ? error.message : String(error)});
+                expectedFormat:"API 标准 JSON 对象",actualReturn:hideAccessInLog(responseText),
+                parseFailure:hideAccessInLog(error instanceof Error ? error.message : String(error))});
             diagnosticFailureRecorded = true;
             throw new ChatEngineError("API 返回格式不正确：无法解析 JSON");
         }
         const parsed = parseProviderResponse(request.providerKind, data);
+        finishDebugTokenRound(tokenSnapshot.id, parsed.usage, (parsed.content || "") + (parsed.reasoning || "") + (parsed.toolCalls.length ? JSON.stringify(parsed.toolCalls) : ""));
         if (options?.onResponseMeta) {
             const detail = emptyResponseDetails(parsed.raw);
             const response = data && typeof data === "object" ? data as Record<string, unknown> : {};
@@ -1086,10 +1136,10 @@ export async function sendLLMRequest(
                 finishReason: emptyDetails.finishReason,
                 blockReason: emptyDetails.blockReason,
                 safetyRatings: emptyDetails.safetyRatings,
-                fullData: JSON.stringify(data).slice(0, 1000),
+                fullData: hideAccessInLog(JSON.stringify(data)).slice(0, 1000),
             });
             recordErrorDiagnostic({operation:diagnosticOperation,category:"parse",error:emptyDetails.message,
-                expectedFormat:"包含非空文字或工具调用的模型响应",actualReturn:responseText,
+                expectedFormat:"包含非空文字或工具调用的模型响应",actualReturn:hideAccessInLog(responseText),
                 parseFailure:"未提取到有效模型输出"});
             diagnosticFailureRecorded = true;
             throw new ChatEngineError(emptyDetails.message);
@@ -1098,17 +1148,17 @@ export async function sendLLMRequest(
         // Store API log entry (strip base64 image data to avoid bloating localStorage)
         const sanitizedMessages = request.messagesForLog.map(m => ({
             ...m,
-            content: typeof m.content === "string" ? m.content : "[vision: 含图片的多模态消息]",
+            content: typeof m.content === "string" ? hideAccessInLog(m.content) : "[vision: 含图片的多模态消息]",
         }));
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
             model: config.defaultModel,
             messages: sanitizedMessages,
-            rawResponse: rawOutput,
+            rawResponse: hideAccessInLog(rawOutput),
             usage: parsed.usage,
-            // 思维链只经 onReasoning 回调透传，之前没进日志；这里单独存一份原文
-            reasoning: parsed.reasoning || undefined,
+            // 诊断副本脱敏；onReasoning 仍使用模型实际输出。
+            reasoning: parsed.reasoning ? hideAccessInLog(parsed.reasoning) : undefined,
         });
 
         if (options?.skipOutputRegex) {
@@ -1127,15 +1177,16 @@ export async function sendLLMRequest(
             protectedText => applyOutputRegex(protectedText, regexes, { macroEngine, activeTags }),
         );
     } catch (error: unknown) {
+        failDebugTokenRound(tokenSnapshot.id, options?.signal?.aborted);
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
             recordErrorDiagnostic({operation:diagnosticOperation,error:"AI 回复超时（500秒）"});
             throw new ChatEngineError("AI 回复超时（500秒），请重试。");
         }
         if (!diagnosticFailureRecorded) {
-            recordErrorDiagnostic({operation:diagnosticOperation,error});
+            recordErrorDiagnostic({operation:diagnosticOperation,error:hideAccessInLog(error instanceof Error ? error.message : String(error))});
         }
         if (error instanceof ChatEngineError) throw error;
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = hideAccessInLog(error instanceof Error ? error.message : String(error));
         throw new ChatEngineError(
             `Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${requestDebugInfo.provider}, model=${requestDebugInfo.model}, app=${requestDebugInfo.appId}, messages=${requestDebugInfo.messageCount}, bodySize=${requestDebugInfo.bodySize}, estimatedTokens=${requestDebugInfo.bodyTokenEstimate}, largestMessage=${requestDebugInfo.largestMessageSize}, largestRole=${requestDebugInfo.largestMessageRole}, largestIndex=${requestDebugInfo.largestMessageIndex}`,
         );
@@ -1216,10 +1267,12 @@ export async function sendLLMToolStreamRequest(
     meta?: { characterName?: string; userName?: string },
     options?: {
         appId?: string;
+    operation?: string;
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
         signal?: AbortSignal;
+        onlineInputRequirement?: OnlineInputRequirement;
         /** 单次最大输出 token：按调用覆盖预设值（工坊输出护栏用） */
         maxTokens?: number;
     },
@@ -1227,16 +1280,19 @@ export async function sendLLMToolStreamRequest(
 ): Promise<LLMToolRequestResult> {
     void regexes;
     const pluginPurpose = options?.appId ?? "chat";
+
     const phoneOwner = pluginPurpose === "chat" ? (options?.debugSessionId ? loadChatSessions().find(x=>x.id===options.debugSessionId&&!x.isGroup)?.contactId : loadCharacters().find(x=>x.name===meta?.characterName)?.id) : undefined;
-    if(phoneOwner)messages=[...messages,{role:"system",content:phoneKnowledge(phoneOwner)}];
+    const reconciliation = phoneOwner ? phoneKnowledge(phoneOwner, true, { phone: false, city: false, reconciliation: true }) : "";
+    if (reconciliation) messages = [...messages, { role: "system", content: reconciliation }];
     if(phoneOwner&&callbacks?.onDelta){const emit=callbacks.onDelta;callbacks={...callbacks,onDelta:phoneTextStream(emit)};}
 
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
-    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: afterPlugins.messages.map(m => typeof m.content === "string" ? m.content : "").join("\n").slice(-3000) });
+    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: worldlineFocusWithoutPrivateAccess(afterPlugins.messages) });
     const worldlineMessages = worldlineContext ? [{ role: "system" as const, content: worldlineContext }, ...afterPlugins.messages] : afterPlugins.messages;
-    const request = buildProviderRequest(config, effectivePreset, worldlineMessages, { tools, stream: true, maxTokens: options?.maxTokens });
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools-stream", tools });
+    const request = buildProviderRequest(config, effectivePreset, worldlineMessages, { tools, stream: true, maxTokens: options?.maxTokens, onlineInputRequirement: options?.onlineInputRequirement });
+    const tokenSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools-stream", tools, actualRequest: true });
+    const hideAccessInLog = makePrivateAccessLogRedactor(request.messagesForLog);
     const llmAbort = new AbortController();
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
@@ -1246,13 +1302,14 @@ export async function sendLLMToolStreamRequest(
     const contentStripper = createStreamingTimestampStripper();
     const toolDrafts = new Map<number, StreamToolCallDraft>();
     const firedToolCallStarts = new Set<number>();
+    let streamUsage: DebugTokenUsage = {};
 
     try {
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Tool Stream Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Tool Stream Error ${response.status}: ${hideAccessInLog(errorText)}`);
         }
         if (!response.body) throw new ChatEngineError("原生动作流式响应没有 body。");
 
@@ -1263,6 +1320,7 @@ export async function sendLLMToolStreamRequest(
         // 不再因单行 JSON Parse error 杀掉整条流（写 APP 大参数时高发）
         const sseParser = createSseJsonParser();
         const handleParsedDelta = async (data: unknown) => {
+            streamUsage = mergeDebugStreamUsage(streamUsage, data);
             {
                     const delta = parseProviderStreamDelta(request.providerKind, data);
                     if (delta.reasoning) {
@@ -1330,17 +1388,18 @@ export async function sendLLMToolStreamRequest(
 
         const sanitizedMessages = request.messagesForLog.map(m => ({
             ...m,
-            content: typeof m.content === "string" ? m.content : "[vision: 含图片的多模态消息]",
+            content: typeof m.content === "string" ? hideAccessInLog(m.content) : "[vision: 含图片的多模态消息]",
         }));
         const { calls: toolCalls, truncatedNames } = finalizeStreamToolCalls(toolDrafts);
+        finishDebugTokenRound(tokenSnapshot.id, streamUsage, content + reasoning + (toolCalls.length ? JSON.stringify(toolCalls) : ""));
         const logEntryRaw = JSON.stringify({ content, reasoning, toolCalls, raw: rawResponse });
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
             model: config.defaultModel,
             messages: sanitizedMessages,
-            rawResponse: logEntryRaw,
-            reasoning: reasoning || undefined,
+            rawResponse: hideAccessInLog(logEntryRaw),
+            reasoning: hideAccessInLog(reasoning) || undefined,
         });
 
         if (!content && toolCalls.length === 0 && truncatedNames.length === 0) {
@@ -1357,12 +1416,13 @@ export async function sendLLMToolStreamRequest(
             providerKind: request.providerKind,
         };
     } catch (error: unknown) {
+        failDebugTokenRound(tokenSnapshot.id, options?.signal?.aborted);
         if (error instanceof DOMException && error.name === "AbortError") {
             if (options?.signal?.aborted) throw error;
             throw new ChatEngineError("AI 原生动作流式回复超时（500秒），请重试。");
         }
         if (error instanceof ChatEngineError) throw error;
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = hideAccessInLog(error instanceof Error ? error.message : String(error));
         throw new ChatEngineError(`Tool Stream Network Error connecting to AI Provider: ${detail}`);
     } finally {
         clearTimeout(llmTimeout);
@@ -1383,22 +1443,27 @@ export async function sendLLMToolRequest(
         beforeTimestamp?: string;
         includeReasoning?: boolean;
         appId?: string;
+    operation?: string;
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
         signal?: AbortSignal;
+        onlineInputRequirement?: OnlineInputRequirement;
     },
 ): Promise<LLMToolRequestResult> {
     const pluginPurpose = options?.appId ?? "chat";
+
     const phoneOwner = pluginPurpose === "chat" ? (options?.debugSessionId ? loadChatSessions().find(x=>x.id===options.debugSessionId&&!x.isGroup)?.contactId : loadCharacters().find(x=>x.name===meta?.characterName)?.id) : undefined;
-    if(phoneOwner)messages=[...messages,{role:"system",content:phoneKnowledge(phoneOwner)}];
+    const reconciliation = phoneOwner ? phoneKnowledge(phoneOwner, true, { phone: false, city: false, reconciliation: true }) : "";
+    if (reconciliation) messages = [...messages, { role: "system", content: reconciliation }];
 
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
-    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: afterPlugins.messages.map(m => typeof m.content === "string" ? m.content : "").join("\n").slice(-3000) });
+    const worldlineContext = ("skipWorldline" in (options||{}) && (options as {skipWorldline?:boolean})?.skipWorldline) ? "" : worldlineContextForApp(pluginPurpose, { beforeTimestamp: (options as {beforeTimestamp?: string})?.beforeTimestamp, publicEvents: true, focusText: worldlineFocusWithoutPrivateAccess(afterPlugins.messages) });
     const worldlineMessages = worldlineContext ? [{ role: "system" as const, content: worldlineContext }, ...afterPlugins.messages] : afterPlugins.messages;
-    const request = buildProviderRequest(config, effectivePreset, worldlineMessages, { tools });
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools", tools });
+    const request = buildProviderRequest(config, effectivePreset, worldlineMessages, { tools, onlineInputRequirement: options?.onlineInputRequirement });
+    const tokenSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools", tools, actualRequest: true });
+    const hideAccessInLog = makePrivateAccessLogRedactor(request.messagesForLog);
     const llmAbort = new AbortController();
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
@@ -1408,11 +1473,12 @@ export async function sendLLMToolRequest(
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Tool Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Tool Error ${response.status}: ${hideAccessInLog(errorText)}`);
         }
 
         const data = await response.json();
         const parsed = parseProviderResponse(request.providerKind, data);
+        finishDebugTokenRound(tokenSnapshot.id, parsed.usage, (parsed.content || "") + (parsed.reasoning || "") + (parsed.toolCalls.length ? JSON.stringify(parsed.toolCalls) : ""));
         let rawOutput = parsed.content || "";
         if (options?.includeReasoning && parsed.reasoning) {
             rawOutput = `<think>\n${parsed.reasoning}\n</think>\n\n${rawOutput}`;
@@ -1428,14 +1494,14 @@ export async function sendLLMToolRequest(
                 finishReason: emptyDetails.finishReason,
                 blockReason: emptyDetails.blockReason,
                 safetyRatings: emptyDetails.safetyRatings,
-                fullData: JSON.stringify(data).slice(0, 1000),
+                fullData: hideAccessInLog(JSON.stringify(data)).slice(0, 1000),
             });
             throw new ChatEngineError(emptyDetails.message);
         }
 
         const sanitizedMessages = request.messagesForLog.map(m => ({
             ...m,
-            content: typeof m.content === "string" ? m.content : "[vision: 含图片的多模态消息]",
+            content: typeof m.content === "string" ? hideAccessInLog(m.content) : "[vision: 含图片的多模态消息]",
         }));
         const rawResponse = JSON.stringify({
             content: parsed.content,
@@ -1449,7 +1515,7 @@ export async function sendLLMToolRequest(
             ...apiLogChannelFor(options),
             model: config.defaultModel,
             messages: sanitizedMessages,
-            rawResponse,
+            rawResponse: hideAccessInLog(rawResponse),
             usage: parsed.usage,
         });
 
@@ -1475,12 +1541,13 @@ export async function sendLLMToolRequest(
             usage: parsed.usage,
         };
     } catch (error: unknown) {
+        failDebugTokenRound(tokenSnapshot.id, options?.signal?.aborted);
         if (error instanceof DOMException && error.name === "AbortError") {
             if (options?.signal?.aborted) throw error;
             throw new ChatEngineError("AI 原生动作回复超时（500秒），请重试。");
         }
         if (error instanceof ChatEngineError) throw error;
-        const detail = error instanceof Error ? error.message : String(error);
+        const detail = hideAccessInLog(error instanceof Error ? error.message : String(error));
         throw new ChatEngineError(`Tool Network Error connecting to AI Provider: ${detail}`);
     } finally {
         clearTimeout(llmTimeout);
@@ -2006,23 +2073,41 @@ export async function buildChatPromptMessages(
     const toolsEnabled = enabledTools.length > 0
         && (options?.forceEnableTools === true || presetIncludesToolsMacro(preset, resolvedAppId, effectiveAppTags));
     const usesNativeActions = Boolean(toolsEnabled && nativeToolProtocolForConfig(config));
+    const protectedOnlineInputIds = resolvedAppId === "chat" && !isOfflineMode && !promptProfile
+        && !options?.callFormatInstruction && !effectiveAppTags?.some(tag => ["followup", "voice", "video", "timed_wake", "idle_wake", "user_timed_wake"].includes(tag))
+        ? resolveOnlineInputIds(history, options?.currentOnlineInputIds, session.id)
+        : undefined;
+    const { history: budgetedHistory, currentInput } = splitOfflineInput(historyForPrompt);
     const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(character.id, resolvedAppId, {
-        history: historyForPrompt,
+        history: budgetedHistory,
+        protectedOnlineInputIds,
+        tokenBudgetOverride: currentInput.length ? offlineHistoryBudget(memConfig.shortTermTokenBudget, currentInput) : undefined,
         includeDirectChatEntries: isOfflineMode,
         includeNativeToolHistory: usesNativeActions,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
+        excludeEntryIds: options?.excludeRecentEntryIds,
         promptTimestampOptions,
     });
-    const promptHistory = applyVisionImagePromptLimit(
-        truncatedHistory.map(msg => ({ ...msg })),
+    const preparedHistory = applyVisionImagePromptLimit(
+        [...truncatedHistory, ...currentInput].map(msg => ({ ...msg })),
         resolveVisionImagePromptLimit(session),
+        protectedOnlineInputIds,
     );
 
-    if (config.enableImageRecognition) {
-        for (const msg of promptHistory) {
+    for (const msg of preparedHistory) {
+        const needsOriginalImage = protectedOnlineInputIds?.has(msg.id) && config.enableImageRecognition && !!msg.mediaUrl
+            && (msg.mediaType === "image" || (msg.mediaType === "media_file" && msg.mediaData?.fileType === "image"));
+        if (config.enableImageRecognition) {
             await prepareVisionPromptImageMessage(msg);
         }
+        if (needsOriginalImage && !msg.mediaUrl) {
+            throw new ChatEngineError("本轮图片未能完整读取，未发送请求，请重新添加图片或检查识图设置");
+        }
+        if (isCurrentOfflineInput(msg) && msg.mediaType === "image" && (!config.enableImageRecognition || !msg.mediaUrl)) {
+            throw new ChatEngineError("本轮互动图片未能完整读取，未发送请求，请重新添加图片或检查识图设置");
+        }
     }
+    const { history: promptHistory, currentInput: preparedCurrentInput } = splitOfflineInput(preparedHistory);
 
     const [memResults, coreResults, musicLocal, musicCloud] = await Promise.all([
         retrieveMemoriesForPrompt(character.id, `本轮用户问题：${[...historyForPrompt].reverse().find(m => m.role === "user")?.content || ""}\n近期背景：${wbActivationContext}`, memConfig).catch(() => null),
@@ -2059,8 +2144,11 @@ export async function buildChatPromptMessages(
         : "";
 
     const llmMessages = assemblePromptPayload({
+        
         character,
         history: promptHistory,
+        currentInput: preparedCurrentInput,
+        protectedOnlineInputIds,
         preset,
         worldBooks,
         regexes,
@@ -2077,7 +2165,8 @@ export async function buildChatPromptMessages(
         currentSchedule,
         coreMemories,
         longTermMemories,
-        worldBookActivationContext: options?.worldBookActivationContext || wbActivationContext,
+        memoryRecallEntries: memResults || [],
+        worldBookActivationContext: options?.worldBookActivationContext || withOnlineInputActivation(wbActivationContext, history, protectedOnlineInputIds),
         activateAllWorldBooks: options?.activateAllWorldBooks,
         recentBlocks,
         unifiedRecentItems,
@@ -2145,6 +2234,9 @@ export async function buildChatPromptMessages(
     if(resolvedAppId==='chat'&&!session.isGroup){
         const lastUser=historyForPrompt.filter(m=>m.role==='user').at(-1)?.content||'';
         { // Reuse only actual recent browsing; never discover new posts on each chat turn.
+            const {localYtbVideoContext}=await import('./ytb-video-context');
+            const videoContext=localYtbVideoContext(character.id,lastUser);
+            if(videoContext)llmMessages.push({role:'system',content:videoContext});
             const {cityRecallForChat}=await import('./icity-store');
             const recall=cityRecallForChat(character.id,lastUser);
             if(recall)llmMessages.push({role:'system',content:recall});
@@ -2229,12 +2321,21 @@ export async function buildChatPromptMessages(
         });
     }
     if(!session.isGroup && (options?.appId??"chat")==="chat"&&!options?.callFormatInstruction){const instruction=followUpIntentInstruction();if(instruction)llmMessages.push({role:"system",content:instruction});}
-    if((!options?.appId||options.appId==="chat")&&!options?.callFormatInstruction&&!options?.appTags?.some(tag=>["followup","idle_wake","timed_wake","user_timed_wake","busy_resume","voice","video"].includes(tag)))appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
+    if(!protectedOnlineInputIds?.size&&(!options?.appId||options.appId==="chat")&&!options?.callFormatInstruction&&!options?.appTags?.some(tag=>["followup","idle_wake","timed_wake","user_timed_wake","busy_resume","voice","video"].includes(tag)))appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
 
     if(!session.isGroup&&(options?.appId??'chat')==='chat'){
         if(!options?.callFormatInstruction){const check=inspectionIntentInstruction(character.id);if(check)llmMessages.push({role:'system',content:check});}
     }
     if(resolvedAppId==="chat"&&!isOfflineMode&&!options?.callFormatInstruction&&!promptProfile&&!(effectiveAppTags??[]).some(tag=>tag==="voice"||tag==="video")){const face=faceToFaceInstruction(session);if(face)llmMessages.push({role:"system",content:face});}
+    // Select this role's own credential only on explicit private Chat input or an actual access event.
+    // Prepend as system so Gemini/Claude never interprets the credential as a user turn.
+    if (!session.isGroup && !session.isSpectator && !session.isBlacklisted && resolvedAppId === "chat"
+        && !promptProfile && !options?.callFormatInstruction
+        && !effectiveAppTags?.some(tag => ["voice", "video", "followup", "idle_wake", "timed_wake", "user_timed_wake", "period_care", "busy_resume"].includes(tag))) {
+        const demand = privateAccessDemand(historyForPrompt);
+        const access = phoneKnowledge(character.id, false, { ...demand, reconciliation: false });
+        if (access) llmMessages.unshift({ role: "system", content: access, _debugMeta: { marker: PRIVATE_ACCESS_MARKER } });
+    }
     return { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled };
 }
 
@@ -2351,12 +2452,14 @@ export async function generateOfflineChatCompletion(
     // 会话里关了「摘要自动补提」就不再多发这一次请求：漏了就漏了，只调一次 API
     const MAX_SUMMARY_RETRY = sceneMode || session.offlineSummaryRetry === false ? 0 : 2;
     const lastUserMessage = [...llmMessages].reverse().find(m => m.role === "user");
+    const currentUserMessages = llmMessages.filter(message => message.role === "user" && message._debugMeta?.marker?.includes("Current Offline Input ["));
+    const summarySeed = llmMessages[0]?._debugMeta?.marker === PRIVATE_ACCESS_MARKER ? llmMessages[1] : llmMessages[0];
     for (let attempt = 0; attempt < MAX_SUMMARY_RETRY; attempt += 1) {
         if (parsed.summary.trim()) break;
         if (!parsed.content.trim() && !rawOutput.trim()) break; // 连正文都没有，补提没有意义
         const retryMessages: LLMMessage[] = [
-            ...(llmMessages[0]?.role === "system" ? [llmMessages[0]] : []),
-            ...(lastUserMessage ? [lastUserMessage] : []),
+            ...(summarySeed?.role === "system" ? [summarySeed] : []),
+            ...(currentUserMessages.length ? currentUserMessages : lastUserMessage ? [lastUserMessage] : []),
             { role: "assistant", content: rawOutput },
             {
                 role: "user",
@@ -2365,7 +2468,8 @@ export async function generateOfflineChatCompletion(
         ];
         throwIfAborted(options?.signal);
         // 补提请求不带 onReasoning：避免用补提请求的思维链覆盖主请求已累积的完整思维链
-        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
+        // A summary is a separate auxiliary task, not a replay of the main input contract.
+        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages.map(message => ({ ...message, _debugMeta: undefined })), regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
         const retried = parseOfflineResponse(retryRaw, summaryTag);
         if (retried.summary.trim()) {
             parsed = { ...parsed, summary: retried.summary.trim() };
@@ -2415,6 +2519,7 @@ async function generateNativeChatCompletion(
     };
     let nativeBundle = buildNativeChatTools(enabledTools, expandedSourceIds, nativeToolBuildOptions);
     const requestMessages: LlmRequestMessage[] = toLlmRequestMessages(llmMessages);
+    const onlineInputRequirement = getOnlineInputRequirement(llmMessages);
     const parts: ChatCompletionPart[] = [];
     const meta = { characterName: character.name, userName: userIdentity?.name };
     const actionContext = { characterId: session.contactId, sessionId: session.id, sourceEngine: "chat" as const, signal: options?.signal };
@@ -2440,6 +2545,7 @@ async function generateNativeChatCompletion(
                         appTags: requestAppTags,
                         followUpCount: options?.followUpCount,
                         debugSessionId: session.id,
+                        onlineInputRequirement,
                         signal: options?.signal,
                     },
                     {
@@ -2463,6 +2569,7 @@ async function generateNativeChatCompletion(
                         appTags: requestAppTags,
                         followUpCount: options?.followUpCount,
                         debugSessionId: session.id,
+                        onlineInputRequirement,
                         signal: options?.signal,
                     },
                 );
@@ -2575,7 +2682,7 @@ async function generateNativeChatCompletion(
                             style: "native",
                             resultMarker,
                             imageMarker,
-                            request: buildProviderRequest(config, preset, snapshotMessages),
+                            request: buildProviderRequest(config, preset, snapshotMessages, { onlineInputRequirement }),
                             session,
                             character,
                             userName: userIdentity?.name,
@@ -2742,6 +2849,7 @@ async function registerShortcutContinuation(
         userName?: string;
         regexes: RegexConfig[];
         appId?: string;
+    operation?: string;
         appTags?: string[];
     },
 ): Promise<boolean> {
@@ -2813,6 +2921,7 @@ async function generateChatCompletionCore(
     bailoutRef: ReplyBailoutRef,
 ): Promise<ChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled } = await buildChatPromptMessages(session, history, options);
+    const onlineInputRequirement = getOnlineInputRequirement(llmMessages);
     const requestAppTags = mergeAppTags(options?.appTags, options?.promptProfile?.appTags, options?.appId ?? "chat");
 
     // 追问有自己的排期时兜底（followup:key），这里只为普通回复生成挂单。
@@ -2845,7 +2954,7 @@ async function generateChatCompletionCore(
                 characterName: character.name,
                 userName: userIdentity?.name,
                 regexes,
-                request: buildProviderRequest(config, preset, toLlmRequestMessages(bailoutMessages)),
+                request: buildProviderRequest(config, preset, toLlmRequestMessages(bailoutMessages), { onlineInputRequirement }),
                 replyAfter: replyAfterMessage
                     ? { localMessageId: replyAfterMessage.id, createdAt: replyAfterMessage.createdAt }
                     : undefined,
@@ -3049,7 +3158,7 @@ async function generateChatCompletionCore(
                             style: "text",
                             resultMarker,
                             imageMarker,
-                            request: buildProviderRequest(config, preset, toLlmRequestMessages(snapshotMessages)),
+                            request: buildProviderRequest(config, preset, toLlmRequestMessages(snapshotMessages), { onlineInputRequirement }),
                             session,
                             character,
                             userName: userIdentity?.name,
@@ -3164,18 +3273,7 @@ async function generateChatCompletionCore(
         }
     }
 
-    // Phone counts only the finalized native call, never accept/opening/transcript previews.
-    // Chat retains its existing counter behavior.
-    if ((options?.appId ?? "chat") !== "phone") (async () => {
-        try {
-            incrementEventCounter(character.id); // user message
-            incrementEventCounter(character.id); // AI reply
-            await maybeRunSummarization(character.id, character.name);
-        } catch (err) {
-            console.warn("[ChatEngine] Memory counter/summarization failed:", err);
-        }
-    })();
-
+    // Memory counts are acknowledged after committed new messages, not model attempts.
     return { parts };
 }
 
@@ -3298,6 +3396,7 @@ export async function previewPromptRequestSnapshot(
 
     const { llmMessages, character, config, preset, userIdentity, toolsEnabled } = await buildChatPromptMessages(session, effectiveHistory, options);
     const requestMessages = toLlmRequestMessages(llmMessages);
+    const onlineInputRequirement = getOnlineInputRequirement(llmMessages);
     const enabledTools = toolsEnabled ? getEnabledTools(options?.appId ?? "chat") : [];
     const meta = { characterName: character.name, userName: userIdentity?.name };
 
@@ -3311,7 +3410,7 @@ export async function previewPromptRequestSnapshot(
             characterName: character.name,
             userName: userIdentity?.name ?? "用户",
         });
-        const request = buildProviderRequest(config, preset, requestMessages, { tools: nativeBundle.definitions });
+        const request = buildProviderRequest(config, preset, requestMessages, { tools: nativeBundle.definitions, onlineInputRequirement });
         return publishDebugPromptSnapshot({
             request,
             config,
@@ -3327,7 +3426,7 @@ export async function previewPromptRequestSnapshot(
         });
     }
 
-    const request = buildProviderRequest(config, preset, requestMessages);
+    const request = buildProviderRequest(config, preset, requestMessages, { onlineInputRequirement });
     return publishDebugPromptSnapshot({
         request,
         config,
@@ -3341,3 +3440,7 @@ export async function previewPromptRequestSnapshot(
         requestKind: "completion",
     });
 }
+
+
+
+

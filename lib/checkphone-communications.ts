@@ -1,6 +1,6 @@
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { loadCharacters } from "./character-storage";
-import { loadCharacterWorldGroups } from "./character-world-storage";
+import { characterChatFriends, loadCharacterWorldGroups } from "./character-world-storage";
 import { loadUserIdentities, resolveUserIdentity } from "./settings-storage";
 import { loadChatSessions } from "./chat-storage";
 import { loadSms } from "./sms-storage";
@@ -24,8 +24,12 @@ function counterpart(owner:string,name:string){
  const matches=chars.filter(c=>group?.memberIds.includes(c.id)&&norm(c.name)===norm(name));
  if(matches.length!==1)return null;
  const peer=matches[0];
- if(peer.id===owner||!group?.relations.some(r=>(r.fromCharacterId===owner&&r.toCharacterId===peer.id)||(r.toCharacterId===owner&&r.fromCharacterId===peer.id)))return null;
+ if(peer.id===owner||!characterChatFriends(owner,peer.id))return null;
  return peer;
+}
+export function allowedCheckPhoneContact(owner:string,name:string):boolean {
+ const matches=loadCharacters().filter(c=>norm(c.name)===norm(name));
+ return !matches.length || (matches.length===1&&characterChatFriends(owner,matches[0].id));
 }
 function invert(direction:string){return direction==="incoming"?"outgoing":"incoming";}
 function project(event:Event,owner:string):Row {
@@ -61,9 +65,11 @@ export function sharedCommunicationRows<T extends Row>(owner:string,kind:Kind,ro
    if(kind!=="phone"){
     const previous=project(existing,owner) as CheckPhoneChatConversation|CheckPhoneMessageThread;
     const incoming=row as CheckPhoneChatConversation|CheckPhoneMessageThread;
-    const matches=incoming.messages.length>previous.messages.length && previous.messages.every((m,i)=>m.text===incoming.messages[i]?.text && m.direction===incoming.messages[i]?.direction && m.timeLabel===incoming.messages[i]?.timeLabel);
-    if(matches){
-     const extended=incoming.messages.map(m=>({...m,direction:owner===existing.owner?m.direction:invert(m.direction) as "incoming"|"outgoing"}));
+    const same=(a:typeof previous.messages[number],b:typeof previous.messages[number])=>a.text===b?.text&&a.direction===b?.direction&&a.timeLabel===b?.timeLabel;
+    const prefix=previous.messages.every((m,i)=>same(m,incoming.messages[i]));
+    const appended=prefix?incoming.messages.slice(previous.messages.length):incoming.messages.filter(m=>!previous.messages.some(old=>same(old,m)));
+    if(appended.length){
+     const extended=[...(existing.row as CheckPhoneChatConversation|CheckPhoneMessageThread).messages,...appended.map(m=>({...m,direction:owner===existing.owner?m.direction:invert(m.direction) as "incoming"|"outgoing"}))];
      existing.row={...existing.row,messages:extended,preview:incoming.preview,timeLabel:incoming.timeLabel} as Row;changed=true;
     }
    }
@@ -77,5 +83,6 @@ export function sharedCommunicationRows<T extends Row>(owner:string,kind:Kind,ro
 }
 
 export function sharedCommunicationsPrompt(owner:string):string {
- return read().filter(e=>e.owner===owner||e.peer===owner).map(e=>`${e.kind}: ${JSON.stringify(project(e,owner))}`).join("\n");
+ const friends=loadCharacters().filter(c=>characterChatFriends(owner,c.id)).map(c=>c.name);
+ return "已确认互为Chat好友的正式角色（仅这些角色可新增私人通信）："+(friends.join("、")||"无")+"\n"+read().filter(e=>e.owner===owner||e.peer===owner).map(e=>{const row=project(e,owner);return `${e.kind}: ${JSON.stringify(e.kind==="phone"?row:{...row,messages:(row as CheckPhoneChatConversation|CheckPhoneMessageThread).messages.slice(-10)})}`;}).join("\n");
 }

@@ -1,3 +1,5 @@
+import { loadPhoneLock, savePhoneLock } from "./phone-lock";
+import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "./chat-asset-storage";
 import { reflowDesktopGrid } from "./desktop-grid-layout";
 import { fitDesktopGridToWidgets, setDesktopGridDimensions } from "./widget-types";
 import { DOCK_DEFAULT, type DesktopIconId, type IconPosition } from "@/lib/desktop-config";
@@ -56,6 +58,7 @@ type ThemePackageManifest = {
   version: typeof PACKAGE_VERSION;
   exportedAt: string;
   themeProfile: ThemeProfile;
+  lockWallpapers?: { day?: string; night?: string };
   desktop: {
     iconLayout: DesktopIconLayout;
     widgets: WidgetInstance[];
@@ -301,6 +304,7 @@ function normalizeManifest(raw: unknown): ThemePackageManifest {
     version: PACKAGE_VERSION,
     exportedAt: typeof candidate.exportedAt === "string" ? candidate.exportedAt : new Date().toISOString(),
     themeProfile,
+    lockWallpapers: normalizeLockWallpapers(candidate.lockWallpapers),
     desktop: {
       iconLayout,
       widgets,
@@ -311,6 +315,17 @@ function normalizeManifest(raw: unknown): ThemePackageManifest {
     assets: normalizeAssetEntries(candidate.assets)
   };
 }
+function normalizeLockWallpapers(raw: unknown): ThemePackageManifest["lockWallpapers"] {
+  if (!raw || typeof raw !== "object") return undefined;
+  const source = raw as Record<string, unknown>;
+  const result: {day?: string; night?: string} = {};
+  for (const key of ["day","night"] as const) {
+    const value = source[key];
+    if (typeof value === "string" && (value === "" || /^lock-wallpapers\/(day|night)\.image$/.test(value))) result[key] = value;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
 function collectDIYTemplateAssetIds(templates: DIYWidgetTemplate[]): string[] {
   return templates.map((template) => template.bgAssetId).filter((id): id is string => Boolean(id));
 }
@@ -399,6 +414,8 @@ export async function createThemePackageBlob(input: CreateThemePackageInput): Pr
   const JSZip = (await import("jszip")).default;
   const zip = new JSZip();
   const themeProfile = normalizeThemeProfile(input.themeProfile);
+  // Display preference is device-local; the main package profile is always day.
+  delete themeProfile.cssOverrides["--phone-appearance"];
   const diyTemplates = loadDIYTemplates();
   const assetRecords = await readThemeAssetRecords(collectPackageAssetIds(themeProfile, diyTemplates));
   const assets = assetRecords.map((record, index) => ({
@@ -419,11 +436,29 @@ export async function createThemePackageBlob(input: CreateThemePackageInput): Pr
   const grid = fitDesktopGridToWidgets(themeProfile.desktopGrid, input.widgets);
   themeProfile.desktopGrid = grid;
   const packed = reflowDesktopGrid(normalizeDesktopIconLayout(input.iconLayout, new Set(Object.keys(exportFolders)), grid), normalizeWidgets(input.widgets), grid);
+  // Lock image storage is separate from theme assets. Export only images, never credentials.
+  const lock = loadPhoneLock();
+  const lockWallpapers: {day?: string; night?: string} = {};
+  for (const key of ["day","night"] as const) {
+    const ref = key === "day" ? lock.wallpaper : lock.nightWallpaper;
+    if (!ref) { if (key === "day" || ref === "") lockWallpapers[key] = ""; continue; }
+    const url = /^(data:|https?:|blob:)/i.test(ref) ? ref : await getChatImageFromIndexedDB(ref);
+    if (!url) throw new Error("无法读取锁屏壁纸：" + key);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("无法导出锁屏壁纸：" + key);
+    const blob = await response.blob();
+    if (!blob.type.startsWith("image/")) throw new Error("锁屏壁纸格式无效");
+    const path = "lock-wallpapers/" + key + ".image";
+    // Prefix the image with a small MIME header; older readers ignore this extra file.
+    zip.file(path, await new Blob([blob.type + "\n", blob]).arrayBuffer());
+    lockWallpapers[key] = path;
+  }
   const manifest: ThemePackageManifest = {
     schema: PACKAGE_SCHEMA,
     version: PACKAGE_VERSION,
     exportedAt: new Date().toISOString(),
     themeProfile,
+    lockWallpapers,
     desktop: {
       iconLayout: packed.layout,
       widgets: packed.widgets,
@@ -479,8 +514,35 @@ export async function installThemePackageFile(file: File): Promise<InstalledThem
     });
   }
 
+  const lockPatch: {wallpaper?: string; nightWallpaper?: string} = {};
+  if (manifest.lockWallpapers) {
+    for (const key of ["day","night"] as const) {
+      const path = manifest.lockWallpapers[key];
+      if (path === undefined) continue;
+      const field = key === "day" ? "wallpaper" : "nightWallpaper";
+      if (!path) { lockPatch[field] = ""; continue; }
+      const entry = zip.file(path);
+      if (!entry) throw new Error("主题包缺少锁屏壁纸");
+      const data = await entry.async("uint8array");
+      const newline = data.indexOf(10);
+      if (newline < 1 || newline > 100) throw new Error("锁屏壁纸格式无效");
+      const mime = new TextDecoder().decode(data.slice(0,newline));
+      if (!/^image\/(png|jpeg|webp|gif|avif|bmp|svg\+xml)$/i.test(mime)) throw new Error("不支持的锁屏壁纸格式");
+      lockPatch[field] = await saveChatImageToIndexedDB(new Blob([data.slice(newline)],{type:mime}));
+    }
+  }
   await writeThemeAssetRecords(records);
-  const themeProfile = writeThemeProfile(manifest.themeProfile);
+  const previousProfile = readThemeProfile();
+  const themeProfile = writeThemeProfile({
+    ...manifest.themeProfile,
+    nightAppearance: manifest.themeProfile.nightAppearance ?? previousProfile.nightAppearance,
+    wallpaperLibrary: Array.from(new Set([...previousProfile.wallpaperLibrary, ...manifest.themeProfile.wallpaperLibrary])),
+    cssOverrides: {
+      ...manifest.themeProfile.cssOverrides,
+      "--phone-appearance": previousProfile.cssOverrides["--phone-appearance"] || "day",
+    },
+  });
+  if (Object.keys(lockPatch).length) savePhoneLock({...loadPhoneLock(),...lockPatch});
   setDesktopGridDimensions(themeProfile.desktopGrid);
   saveDIYTemplates(manifest.desktop.diyTemplates);
   saveWidgets(manifest.desktop.widgets);
@@ -509,13 +571,12 @@ export async function resetThemePackageState(): Promise<InstalledThemePackage> {
   const previousProfile = readThemeProfile();
   const previousTemplates = loadDIYTemplates();
   const assetIds = collectResetDeleteAssetIds(previousProfile);
-  await Promise.all(assetIds.map((id) => deleteThemeAsset(id)));
-
   const themeProfile = writeThemeProfile({
     ...DEFAULT_THEME_PROFILE,
     wallpaperAssetId: null,
     wallpaperLibrary: previousProfile.wallpaperLibrary
   });
+  await Promise.all(assetIds.map((id) => deleteThemeAsset(id)));
   setDesktopGridDimensions(themeProfile.desktopGrid);
   const widgets = createDefaultWidgets();
   // dock 一并恢复出厂，否则被拖出 dock 的默认图标（如设置）会在重置后彻底丢失

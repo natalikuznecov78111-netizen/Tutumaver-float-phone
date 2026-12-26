@@ -1,7 +1,8 @@
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { fetchWebApi } from "./web-api-transport";
 
 /**
- * Opt-in native transport for HTTPS API calls in the Android APK.
+ * Opt-in native transport for HTTP(S) API calls in the Android APK.
  * Unlike the old /api/* website relay, this uses the user's configured API URL.
  * Other calls still use the ordinary fetch transport.
  */
@@ -46,10 +47,21 @@ async function raceAbort<T>(pending: Promise<T>, signal?: AbortSignal): Promise<
  * (string / base64File). Sending a JS FormData instance directly does not work.
  */
 export async function fetchExternalApi(url: string, init: RequestInit = {}): Promise<Response> {
-  if (!isAndroidNativeApi()) return fetch(url, init);
-  const endpoint = new URL(url);
-  if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.hash) {
-    throw new Error("安卓 API 请求需要不带账号、密码或锚点的 HTTPS 地址");
+  if (!isAndroidNativeApi()) return fetchWebApi(url, init);
+  let endpoint: URL;
+  try {
+    endpoint = new URL(url.trim());
+  } catch {
+    throw new Error("API 地址格式无效：请填写完整的 HTTP 或 HTTPS 接口地址，例如 https://example.com/v1");
+  }
+  if (endpoint.protocol !== "https:" && endpoint.protocol !== "http:") {
+    throw new Error("API 地址仅支持 http:// 或 https:// 协议");
+  }
+  if (endpoint.username || endpoint.password) {
+    throw new Error("API 地址中包含账号或密码：请使用不含登录信息的接口地址，将 API Key 填写在独立密钥栏");
+  }
+  if (endpoint.hash) {
+    throw new Error("API 地址包含 # 锚点：请填写真正的 API 接口地址，而不是服务商控制台网页链接");
   }
   if (init.signal?.aborted) throw abortError();
 
@@ -93,7 +105,7 @@ export async function fetchExternalApi(url: string, init: RequestInit = {}): Pro
   }), init.signal || undefined);
 
   if (response.status >= 300 && response.status < 400) {
-    throw new Error("API 发生重定向，请在设置里填写最终的 HTTPS API 地址");
+    throw new Error("API 发生重定向，请在设置里填写最终的 API 地址");
   }
 
   const responseHeaders = new Headers();

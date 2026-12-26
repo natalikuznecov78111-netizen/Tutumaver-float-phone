@@ -301,6 +301,7 @@ export function materializeSupportingCharacter(
         briefPersonaUpdatedAt: result.briefPersona ? now : undefined,
         avatar: /^(https?:\/\/|data:image\/)/i.test(result.avatar?.trim() || "") ? result.avatar!.trim() : null,
         tags: ["配角"],
+        isSupportingCharacter: true,
     });
     const baseX = target?.canvasX ?? 120;
     const baseY = target?.canvasY ?? 120;

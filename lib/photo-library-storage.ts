@@ -1,3 +1,4 @@
+import { USER_PHOTO_OWNER } from './photo-ownership';
 import { photoLeavingStack, photoStackCover } from "./photo-story-data";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import type {
@@ -138,7 +139,8 @@ function normalizePhoto(raw: unknown): PhotoRecord | null {
     manualFields: uniqueStrings(item.manualFields),
     usageHistory: normalizeUsageHistory(item.usageHistory),
     origin: item.origin === "generated" ? "generated" : "upload",
-    generatedByCharacterId: cleanOptional(item.generatedByCharacterId, 180),
+    generatedByCharacterId: item.generatedByUser === true ? undefined : cleanOptional(item.generatedByCharacterId, 180),
+    generatedByUser: item.generatedByUser === true || undefined,
     generationPrompt: cleanOptional(item.generationPrompt, 32000),
     sourceAppId: cleanOptional(item.sourceAppId, 60),
     sourceAccountId: cleanOptional(item.sourceAccountId, 180),
@@ -154,6 +156,7 @@ function normalizePhoto(raw: unknown): PhotoRecord | null {
 
 export function generatedPhotoOwner(photo: PhotoRecord): string | undefined {
   if (photo.origin !== "generated") return undefined;
+  if (photo.generatedByUser) return USER_PHOTO_OWNER;
   if (photo.generatedByCharacterId) return photo.generatedByCharacterId;
   if (photo.sourceAccountId?.endsWith(":alt") && photo.sourceAccountId !== "user:alt") return photo.sourceAccountId.slice(0, -4);
   if (photo.linkedCharacterIds.length === 1) return photo.linkedCharacterIds[0];
@@ -422,4 +425,11 @@ export function appendPhotoUsage(photoId: string, usage: PhotoRecord["usageHisto
   const photo = current.photos.find((item) => item.id === photoId);
   if (!photo) return;
   updatePhotoRecord(photoId, { usageHistory: [...photo.usageHistory, usage].slice(-120) });
+}
+
+/** Save a user-created generation without granting its recipient album access. */
+export function appendUserGeneratedPhoto(input:{assetId:string;prompt:string;appId:string;originalName?:string}):PhotoRecord {
+  const now=Date.now();
+  const photo:PhotoRecord={id:createPhotoId(),assetId:input.assetId,originalName:input.originalName||`user-generated-${now}.png`,origin:'generated',generatedByUser:true,generationPrompt:input.prompt,sourceAppId:input.appId,linkedCharacterIds:[],sharedPairIds:[],aiUsable:true,visionStatus:'unprocessed',usageHistory:[],createdAt:now,updatedAt:now};
+  appendPhotoRecords([photo]);return photo;
 }

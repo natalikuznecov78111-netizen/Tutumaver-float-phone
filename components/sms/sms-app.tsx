@@ -1,4 +1,5 @@
 "use client";
+import { isSupportingCharacter } from '@/lib/character-types';
 import { DEFAULT_SMS_SOUND } from "@/lib/default-notification-sounds";
 import { AudioSourcePicker } from "@/components/audio-source-picker";
 
@@ -11,7 +12,7 @@ import { generateSmsReply } from "@/lib/sms-engine";
 import { chatStatus } from "@/lib/sms-continuity";
 import styles from "./sms-app.module.css";
 import { CommunicationSettings } from "@/components/communication-settings";
-import { communicationBusy, queueBusySms } from "@/lib/communication-policy";
+import { communicationBusy, communicationContactEnabled, queueBusySms } from "@/lib/communication-policy";
 import { chooseBusyResumeAt } from "@/lib/chat-busy-hold";
 
 const isEmoji = (value: string) => /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(value) && Array.from(value).length <= 16;
@@ -30,6 +31,7 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
   const [route, setRoute] = useState<"list" | "compose" | "chat" | "detail" | "settings">(initialThreadId ? "chat" : "list");
   const [selected, setSelected] = useState<string | null>(initialThreadId || null);
   const [characterId, setCharacterId] = useState("");
+  const [showSupportingRecipients,setShowSupportingRecipients]=useState(false);
   const [identityId, setIdentityId] = useState("real");
   const [region, setRegion] = useState("KR");
   const [draft, setDraft] = useState("");
@@ -63,6 +65,7 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
   const listRef = useRef<HTMLDivElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
   const characters = useMemo(() => loadCharacters(), [route]);
+  const recipients=route==="compose"?characters.filter(c=>communicationContactEnabled("sms",c.id)):[];
   const selectedThread = state.threads.find(t => t.id === selected) ?? null;
   const messages = state.messages.filter(m => m.threadId === selected);
   const timeMarkers = new Set<string>();
@@ -71,7 +74,7 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
   const contextual = state.messages.find(m => m.id === contextId && m.threadId === selected);
   const name = (thread: SmsThread) => smsContactDisplayName(thread.characterId, characters.find(c => c.id === thread.characterId)?.name || thread.characterNumber || "联系人", state);
   const displayName = (thread: SmsThread) => thread.identityId === "real" ? name(thread) : `${name(thread)} · ${thread.number || "陌生号码"}`;
-  const threads = useMemo(() => state.threads.filter(t => state.messages.some(m => m.threadId === t.id)).sort((a,b) => b.updatedAt-a.updatedAt).filter(t => {
+  const threads = useMemo(() => state.threads.filter(t => !t.hiddenFromList && state.messages.some(m => m.threadId === t.id)).sort((a,b) => b.updatedAt-a.updatedAt).filter(t => {
     const character = characters.find(c => c.id === t.characterId);
     return `${t.alias ?? ""} ${character?.name ?? ""} ${t.number} ${state.messages.filter(m=>m.threadId===t.id).at(-1)?.original ?? ""}`.toLowerCase().includes(search.toLowerCase());
   }), [state, search, characters]);
@@ -97,8 +100,10 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
     if (!characterId) return setError("先选择收件人");
     const character = characters.find(c => c.id === characterId);
     if (!character) return;
+    if(!communicationContactEnabled("sms",characterId))return setError("请先在短信设置中引入该联系人");
     const next = loadSms();
     const thread = ensureSmsThread(next, characterId, identityId, getCharacterPhoneNumber(characterId) || "");
+    thread.hiddenFromList = false;
     persist(next); setSelected(thread.id); setRoute("chat"); setError(""); setDraft("");
   }
   function applyReply(fresh: SmsState, live: SmsThread, reply: Reply, batchId: string) {
@@ -258,7 +263,7 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
   }
   function clearThreadMessages() {
     if (!selected || !window.confirm("清空此联系人当前会话的所有短信？")) return;
-    const next=loadSms();next.messages=next.messages.filter(m=>m.threadId!==selected);
+    const next=loadSms();next.messages=next.messages.filter(m=>m.threadId!==selected);next.observations=(next.observations||[]).filter(o=>o.threadId!==selected);
     const thread=next.threads.find(t=>t.id===selected);if(thread)thread.updatedAt=Date.now();
     persist(next);setContactOpen(false);
   }
@@ -287,14 +292,14 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
     }
   }
   function deleteThreads() {
-    if (!selectedRows.length || !window.confirm(`删除选中的 ${selectedRows.length} 条会话及全部短信？`)) return;
+    if (!selectedRows.length || !window.confirm(`移除选中的 ${selectedRows.length} 条会话入口？短信和记忆会保留。`)) return;
     const ids = new Set(selectedRows), next = loadSms();
-    next.threads = next.threads.filter(t => !ids.has(t.id)); next.messages = next.messages.filter(m => !ids.has(m.threadId));
+    next.threads = next.threads.map(t => ids.has(t.id) ? {...t,hiddenFromList:true} : t);
     persist(next); setSelectedRows([]); setEditing(false);
   }
   function deleteThread(id: string) {
-    if (!window.confirm("删除这个号码的短信会话？")) return;
-    const next = loadSms(); next.threads = next.threads.filter(t => t.id !== id); next.messages = next.messages.filter(m => m.threadId !== id);
+    if (!window.confirm("移除此号码的会话入口？短信和记忆会保留。")) return;
+    const next = loadSms(); next.threads = next.threads.map(t => t.id === id ? {...t,hiddenFromList:true} : t);
     persist(next); setSelected(null); setRoute("list");
   }
   function updateReal(value: string) {
@@ -327,7 +332,7 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
       <div className={styles.threadList}>{threads.length ? threads.map(thread=>{ const last=state.messages.filter(m=>m.threadId===thread.id).at(-1); const chosen=selectedRows.includes(thread.id); const unread = getSmsThreadUnreadCount(state, thread.id); return <button key={thread.id} className={styles.threadRow} onClick={()=>{if(editing){setSelectedRows(rows=>chosen?rows.filter(x=>x!==thread.id):[...rows,thread.id]);return;}setSelected(thread.id);setRoute("chat");markSmsThreadRead(thread.id);setError("");}}>{editing ? <span className={`${styles.checkCircle} ${chosen?styles.checked:""}`}>{chosen && <Check size={15}/>}</span> : avatar(thread.characterId)}<span className={styles.threadText}><span className={styles.threadTop}><strong>{displayName(thread)}</strong>{unread > 0 && <span className={styles.unreadCount}>{unread > 99 ? "99+" : unread}</span>}<time>{date(thread.updatedAt)}</time></span><span className={styles.preview}>{last?.original || "开始一段短信"}</span></span>{!editing && <ChevronRight size={17} className={styles.chevron}/>}</button>}) : <div className={styles.empty}>还没有短信<br/>点击右下角写一条</div>}</div>
       {editing ? <div className={styles.deleteDock}><span>已选择 {selectedRows.length} 项</span><button disabled={!selectedRows.length} onClick={deleteThreads}>删除</button></div> : <div className={styles.listDock}><label className={styles.search}><Search size={20}/><input placeholder="搜索" value={search} onChange={e=>setSearch(e.target.value)} /></label><button className={styles.composeButton} aria-label="新建短信" onClick={()=>{setRoute("compose");setError("");}}><Pencil size={22}/></button></div>}
     </>}
-    {route === "compose" && <><header className={styles.subHeader}><button className={styles.glass} onClick={back}><ArrowLeft size={20}/></button><strong>新建信息</strong><button className={styles.glass} onClick={()=>openSettings("compose")}><Settings2 size={20}/></button></header><div className={styles.form}><label>收件人<select value={characterId} onChange={e=>setCharacterId(e.target.value)}><option value="">选择角色</option>{characters.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label>发件号码<select value={identityId} onChange={e=>setIdentityId(e.target.value)}><option value="real">真实号码 {state.realNumber || "（设置中填写）"}</option>{state.identities.map(i=><option key={i.id} value={i.id}>{i.number}</option>)}</select></label><button className={styles.primary} onClick={start}>进入会话</button><button className={styles.secondary} onClick={()=>openSettings("compose")}>管理我的号码 / 生成小号</button></div></>}
+    {route === "compose" && <><header className={styles.subHeader}><button className={styles.glass} onClick={back}><ArrowLeft size={20}/></button><strong>新建信息</strong><button className={styles.glass} onClick={()=>openSettings("compose")}><Settings2 size={20}/></button></header><div className={styles.form}><label>收件人<select value={recipients.some(c=>c.id===characterId)?characterId:""} onChange={e=>setCharacterId(e.target.value)}><option value="">选择角色</option>{recipients.filter(c=>!isSupportingCharacter(c)).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}{(showSupportingRecipients||recipients.some(c=>c.id===characterId&&isSupportingCharacter(c)))&&recipients.some(isSupportingCharacter)&&<optgroup label="NPC（配角）">{recipients.filter(isSupportingCharacter).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>}</select></label>{recipients.some(isSupportingCharacter)&&<button type="button" className={styles.secondary} onClick={()=>{if(showSupportingRecipients&&recipients.some(c=>c.id===characterId&&isSupportingCharacter(c)))setCharacterId('');setShowSupportingRecipients(v=>!v);}}>{showSupportingRecipients?'收起 NPC（配角）':'展开 NPC（配角）'}</button>}<label>发件号码<select value={identityId} onChange={e=>setIdentityId(e.target.value)}><option value="real">真实号码 {state.realNumber || "（设置中填写）"}</option>{state.identities.map(i=><option key={i.id} value={i.id}>{i.number}</option>)}</select></label><button className={styles.primary} onClick={start} disabled={!recipients.some(c=>c.id===characterId)}>进入会话</button><button className={styles.secondary} onClick={()=>openSettings("compose")}>管理我的号码 / 生成小号</button></div></>}
     {route === "chat" && selectedThread && <div ref={conversationRef} className={styles.conversation} style={background ? {backgroundImage:`url(${background})`} : undefined}>
       <header className={styles.chatHeader}>
         <button className={styles.glass} aria-label="返回" onClick={back}><ArrowLeft size={22}/></button>
@@ -409,7 +414,7 @@ export function SmsApp({ onClose, onNotice, initialThreadId }: { onClose: () => 
       </div>}
     </div>}
     {route === "detail" && selectedThread && <><header className={styles.subHeader}><button className={styles.glass} onClick={back}><ArrowLeft size={20}/></button><strong>联系人设置</strong><span/></header><div className={styles.details}>{avatar(selectedThread.characterId)}<h2>{name(selectedThread)}</h2><label>修改备注<input placeholder="输入备注，保存后显示在头像下" value={smsContactAlias(selectedThread.characterId,state)} onChange={e=>updateAlias(e.target.value)}/></label><label>角色手机号<input placeholder="输入手机号" value={selectedThread.characterNumber} onChange={e=>updateCharacterPhone(selectedThread.characterId,e.target.value.replace(/\D/g, ""))}/></label><div className={styles.card}><span>发件身份</span><b>{selectedThread.identityId==="real" ? `真实号码 ${state.realNumber||"未设置"}` : selectedThread.number}</b></div><div className={styles.card}><span>拉黑此人</span><button onClick={toggleBlock}>{selectedThread.blockedByMe ? <><ShieldOff size={17}/>解除拉黑</> : <><Ban size={17}/>拉黑此人</>}</button></div>{selectedThread.identityId!=="real" && <div className={styles.card}><span>对方对身份的判断</span><b>{selectedThread.awareness==="unknown"?"未知":selectedThread.awareness==="suspected"?"怀疑中":"已确认"}</b></div>}<label className={styles.upload}>设置聊天背景 <ImagePlus size={16}/><input type="file" hidden accept="image/*" onChange={e=>uploadBackground(e.target.files?.[0])}/></label>{background && <button className={styles.secondary} onClick={()=>{const next=loadSms(),thread=next.threads.find(t=>t.id===selected);if(thread){thread.backgroundUrl="";persist(next);}}}>清除本联系人背景</button>}<button className={styles.danger} onClick={()=>deleteThread(selectedThread.id)}>删除会话</button></div></>}
-    {route === "settings" && <><header className={styles.subHeader}><button className={styles.glass} onClick={()=>setRoute(settingsReturn)}><ArrowLeft size={20}/></button><strong>短信设置</strong><button className={styles.glass} onClick={()=>setRoute("list")}><X size={20}/></button></header><div className={styles.settings}><h3>显示</h3><label className={styles.toggleRow}><span>自动展开角色短信翻译</span><input type="checkbox" checked={state.autoExpandTranslation} onChange={e=>{const next=loadSms();next.autoExpandTranslation=e.target.checked;persist(next);}}/></label><p>仅影响短信 App；点击对方气泡仍可单独展开或收起。查手机的翻译设置不受影响。</p><h3>短信提示音</h3><label className={styles.toggleRow}><span>新短信声音</span><input type="checkbox" role="switch" checked={state.soundEnabled !== false} onChange={e=>{const next=loadSms();next.soundEnabled=e.target.checked;persist(next);}}/></label><AudioSourcePicker defaultValue={DEFAULT_SMS_SOUND} label="短信提示音" value={state.ringtoneUrl || ""} onChange={value=>{const next=loadSms();next.ringtoneUrl=value;persist(next);}} onNotice={onNotice} defaultHint="收到新短信时播放；恢复默认后使用内置短信提示音。"/><h3>我的号码</h3><label>真实号码<input placeholder="例如 +82 10 1234 5678" value={state.realNumber} onChange={e=>updateReal(e.target.value)} /></label><p>号码只用于虚构手机内的短信。发件身份按号码独立保存。</p><h3>虚拟号码</h3><div className={styles.inline}><select value={region} onChange={e=>setRegion(e.target.value)}>{SMS_REGIONS.map(r=><option value={r.code} key={r.code}>{r.name}</option>)}</select><button onClick={addVirtual}>随机生成</button></div>{state.identities.map(i=><div className={styles.number} key={i.id}>{i.number}<Check size={16}/></div>)}<h3>角色号码</h3>{characters.map(c=><label key={c.id}>{c.name}<input placeholder={phoneFromPersona(c.persona) || "输入手机号"} value={state.characterNumbers[c.id] ?? ""} onChange={e=>updateCharacterPhone(c.id,e.target.value.replace(/\D/g, ""))} /></label>)}<CommunicationSettings channel="sms"/></div></>}
+    {route === "settings" && <><header className={styles.subHeader}><button className={styles.glass} onClick={()=>setRoute(settingsReturn)}><ArrowLeft size={20}/></button><strong>短信设置</strong><button className={styles.glass} onClick={()=>setRoute("list")}><X size={20}/></button></header><div className={styles.settings}><h3>显示</h3><label className={styles.toggleRow}><span>自动展开角色短信翻译</span><input type="checkbox" role="switch" checked={state.autoExpandTranslation} onChange={e=>{const next=loadSms();next.autoExpandTranslation=e.target.checked;persist(next);}}/></label><p>仅影响短信 App；点击对方气泡仍可单独展开或收起。查手机的翻译设置不受影响。</p><h3>短信提示音</h3><label className={styles.toggleRow}><span>新短信声音</span><input type="checkbox" role="switch" checked={state.soundEnabled !== false} onChange={e=>{const next=loadSms();next.soundEnabled=e.target.checked;persist(next);}}/></label><AudioSourcePicker defaultValue={DEFAULT_SMS_SOUND} label="短信提示音" value={state.ringtoneUrl || ""} onChange={value=>{const next=loadSms();next.ringtoneUrl=value;persist(next);}} onNotice={onNotice} defaultHint="收到新短信时播放；恢复默认后使用内置短信提示音。"/><h3>我的号码</h3><label>真实号码<input placeholder="例如 +82 10 1234 5678" value={state.realNumber} onChange={e=>updateReal(e.target.value)} /></label><p>号码只用于虚构手机内的短信。发件身份按号码独立保存。</p><h3>虚拟号码</h3><div className={styles.inline}><select value={region} onChange={e=>setRegion(e.target.value)}>{SMS_REGIONS.map(r=><option value={r.code} key={r.code}>{r.name}</option>)}</select><button onClick={addVirtual}>随机生成</button></div>{state.identities.map(i=><div className={styles.number} key={i.id}>{i.number}<Check size={16}/></div>)}<h3>角色号码</h3>{characters.map(c=><label key={c.id}>{c.name}<input placeholder={phoneFromPersona(c.persona) || "输入手机号"} value={state.characterNumbers[c.id] ?? ""} onChange={e=>updateCharacterPhone(c.id,e.target.value.replace(/\D/g, ""))} /></label>)}<CommunicationSettings channel="sms"/></div></>}
     {error && route!=="chat" && <p className={styles.error}>{error}</p>}
   </div>;
 }

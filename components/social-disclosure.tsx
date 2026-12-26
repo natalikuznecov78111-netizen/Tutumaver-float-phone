@@ -1,5 +1,8 @@
 "use client";
-export type DisclosureChoice = { id: string; name: string };
-export function SocialDisclosure({ options, known, mutual, onChange }: { options: DisclosureChoice[]; known: string[]; mutual: string[]; onChange: (known: string[], mutual: string[]) => void }) {
- return <section className="social-disclosure"><strong>向谁披露真实身份</strong><p>仅限已有关系的人。私下知情不改变公开身份。</p>{options.length ? options.map(o => <label key={o.id}><span>{o.name}</span><select aria-label={`${o.name}的披露方向`} value={mutual.includes(o.id) ? "both" : known.includes(o.id) ? "one" : "none"} onChange={e => onChange([...known.filter(id=>id!==o.id), ...(e.target.value!=="none"?[o.id]:[])], [...mutual.filter(id=>id!==o.id), ...(e.target.value==="both"?[o.id]:[])])}><option value="none">不披露</option><option value="one">让对方知道我是谁</option><option value="both">互相知道身份</option></select></label>) : <p>先在角色关系中建立关系线。</p>}</section>;
+import { useState } from "react";
+export type DisclosureChoice = { id: string; name: string; related?:boolean };
+export function SocialDisclosure({options,known,remembered=[],onChange,onReset}:{options:DisclosureChoice[];known:string[];remembered?:string[];onChange:(known:string[])=>void;onReset:(id:string)=>void}) {
+ const [query,setQuery]=useState("");
+ const filtered=options.filter(o=>o.name.toLowerCase().includes(query.trim().toLowerCase())).sort((a,b)=>Number(!!b.related)-Number(!!a.related));
+ return <section className="social-disclosure"><strong>谁知道真实身份</strong><p>私下知情不改变公开身份，不要求关系线或Chat好友。取消选择不会自动失忆。</p><input aria-label="搜索角色" placeholder="搜索角色" value={query} onChange={e=>setQuery(e.target.value)}/>{filtered.map(o=><label key={o.id}><span>{o.name}{remembered.includes(o.id)&&!known.includes(o.id)?" · 已知情":""}</span><input type="checkbox" checked={known.includes(o.id)} onChange={e=>onChange(e.target.checked?[...known,o.id]:known.filter(id=>id!==o.id))}/></label>)}{!filtered.length&&<p>没有匹配角色。</p>}{options.filter(o=>known.includes(o.id)||remembered.includes(o.id)).map(o=><label key={"reset:"+o.id}><span>{o.name}</span><button type="button" onClick={()=>onReset(o.id)}>重置认知</button></label>)}</section>;
 }

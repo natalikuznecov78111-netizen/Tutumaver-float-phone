@@ -182,9 +182,9 @@ function safeParse<T>(raw: string | null): T[] {
 
 // ── Async persistence helpers (fire-and-forget) ──
 
-export function dbPutMessage(msg: ChatMessage): void {
+export function dbPutMessage(msg: ChatMessage, onCommitted?:()=>void): void {
     pendingMessages.set(msg.id,msg);
-    chatDb.messages.put(msg).then(()=>{if(pendingMessages.get(msg.id)===msg)pendingMessages.delete(msg.id);}).catch(err => { console.warn("[ChatDB] put message failed:",err);reportStorageFailure(err); });
+    chatDb.messages.put(msg).then(()=>{if(pendingMessages.get(msg.id)===msg)pendingMessages.delete(msg.id);onCommitted?.();}).catch(err => { console.warn("[ChatDB] put message failed:",err);reportStorageFailure(err); });
 }
 
 export function dbPutMessages(msgs: ChatMessage[]): void {

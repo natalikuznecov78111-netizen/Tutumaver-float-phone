@@ -882,7 +882,7 @@ async function sendWithOptionalVisionFallback(
   messages: LLMMessage[],
   regexes: RegexConfig[],
   meta: { characterName?: string; userName?: string },
-  options: { appId: string; appTags?: string[]; skipOutputRegex?: boolean },
+  options: { appId: string; appTags?: string[]; skipOutputRegex?: boolean;  },
 ): Promise<string> {
   const attemptedVision = hasVisionParts(messages);
   try {
@@ -1087,6 +1087,7 @@ async function resolveCharacterAssemblerInput(
     retrieveCoreMemoriesForPrompt(characterId, memConfig).catch(() => []),
   ]);
   const input: AssemblerInput = {
+    
     character,
     history: [],
     preset,
@@ -1095,7 +1096,7 @@ async function resolveCharacterAssemblerInput(
     userIdentity,
     appId: "xiaohongshu",
     appTags,
-    longTermMemories: formatLongTermMemories(memories),
+    longTermMemories: formatLongTermMemories(memories), memoryRecallEntries: memories,
     coreMemories: formatCoreMemories(coreMemories),
     worldBookActivationContext: prepared.wbActivationContext,
     recentBlocks: prepared.recentBlocks,
@@ -1135,7 +1136,7 @@ export async function generateXiaohongshuNpcFeed(
     [{ role: "user", content: prompt, _debugMeta: { marker: "xiaohongshu_npc_feed" } }],
     [],
     { characterName: "小红书NPC内容流" },
-    { appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_feed"], skipOutputRegex: true },
+    { operation: "generateXiaohongshuNpcFeed",  appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_feed"], skipOutputRegex: true },
   );
   const parsed = parseWithDebug(raw, parseXiaohongshuNpcFeed, "无法解析小红书内容");
   const notes = [...parsed.homeNotes, ...parsed.videoNotes, ...parsed.nearbyNotes];
@@ -1169,7 +1170,7 @@ export async function generateXiaohongshuNpcReactionForUserPost(
     [makeVisionMessage(context, imageDataUrl)],
     [],
     { characterName: "小红书NPC互动" },
-    { appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_user_post"], skipOutputRegex: true },
+    {  appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_user_post"], skipOutputRegex: true },
   );
   return parseWithDebug(raw, output => parseXiaohongshuNpcReaction(output, note.id), "无法解析小红书互动内容");
 }
@@ -1197,7 +1198,7 @@ export async function generateXiaohongshuCharacterActivity(
     messages,
     resolved.regexes,
     { characterName: `小红书:${resolved.character.name}`, userName: resolved.input.userIdentity?.name },
-    { appId: "xiaohongshu", appTags: ["xiaohongshu", "activity"] },
+    { operation: "generateXiaohongshuCharacterActivity", appId: "xiaohongshu", appTags: ["xiaohongshu", "activity"] },
   );
   return parseWithDebug(raw, output => parseXiaohongshuCharacterActivity(output, notes.map(note => note.id)), "无法解析小红书角色互动内容");
 }
@@ -1264,7 +1265,7 @@ export async function generateXiaohongshuNpcReplyToUserComment(
     [makeVisionMessage(prompt, imageDataUrl)],
     [],
     { characterName: "小红书NPC评论回复" },
-    { appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_comment_reply"], skipOutputRegex: true },
+    {  appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_comment_reply"], skipOutputRegex: true },
   );
   return parseWithDebug(raw, output => parseXiaohongshuNpcCommentReply(output, note.id, userComment.id), "无法解析小红书评论回复");
 }
@@ -1298,7 +1299,7 @@ export async function generateXiaohongshuNpcMoreComments(
     [makeVisionMessage(prompt, imageDataUrl)],
     [],
     { characterName: "小红书NPC更多评论" },
-    { appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_more_comments"], skipOutputRegex: true },
+    {  appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_more_comments"], skipOutputRegex: true },
   );
   return parseWithDebug(raw, parseXiaohongshuNpcMoreComments, "无法解析小红书评论内容");
 }
@@ -1329,7 +1330,7 @@ export async function generateXiaohongshuNpcDmReply(input: {
     [{ role: "user", content: prompt, _debugMeta: { marker: "xiaohongshu_npc_dm_reply" } }],
     [],
     { characterName: "小红书NPC私信回复", userName: input.userName },
-    { appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_dm_reply"], skipOutputRegex: true },
+    { operation: "generateXiaohongshuNpcDmReply",  appId: "xiaohongshu", appTags: ["xiaohongshu", "npc_dm_reply"], skipOutputRegex: true },
   );
   return parseWithDebug(raw, parseXiaohongshuNpcDmReply, "无法解析小红书私信回复");
 }
@@ -1904,3 +1905,4 @@ export function applyCharacterMentionReply(note: XiaohongshuNote, character: Cha
   ].filter((item): item is ReturnType<typeof makeXiaohongshuNotification> => Boolean(item)) : [];
   return { note: updated, notifications: [...notifications, ...threadNotifications], mainComment: comment, threadComments };
 }
+

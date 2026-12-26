@@ -352,7 +352,7 @@ export async function generateShoppingCatalog(refreshPrompt: string, definitions
       [{ role: "user", content: refreshPrompt || DEFAULT_SHOPPING_REFRESH_PROMPT }],
       [],
       { characterName: "购物App" },
-      { skipOutputRegex: true, appId: "shopping" },
+      { operation: "generateShoppingCatalog", skipOutputRegex: true, appId: "shopping" },
     );
 
     if (!rawOutput.trim()) {
@@ -392,7 +392,7 @@ export async function generateShoppingSearchResults(query: string, searchPrompt:
       [{ role: "user", content: applySearchPromptTemplate(searchPrompt, normalizedQuery) }],
       [],
       { characterName: "购物App" },
-      { skipOutputRegex: true, appId: "shopping_search" },
+      { operation: "generateShoppingSearchResults", skipOutputRegex: true, appId: "shopping_search" },
     );
 
     if (!rawOutput.trim()) {
@@ -438,3 +438,4 @@ export async function previewShoppingPromptPayload(
     presetName: "(无预设)",
   };
 }
+

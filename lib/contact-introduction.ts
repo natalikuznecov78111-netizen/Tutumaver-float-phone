@@ -1,6 +1,6 @@
 import { loadCharacters } from "./character-storage";
 import { loadChatContacts, loadChatMessages, loadChatSessions, type ChatMessage } from "./chat-storage";
-import { addCharacterWorldRelation, getCharacterWorldGroup, loadCharacterWorldGroups, saveCharacterWorldGroups } from "./character-world-storage";
+import { addCharacterWorldRelation, characterChatFriends, characterPairKey, setCharacterChatFriends, getCharacterWorldGroup, loadCharacterWorldGroups, saveCharacterWorldGroups } from "./character-world-storage";
 import { resolveChatCharacterDisplayName } from "./chat-profile-storage";
 
 export function introductionCandidates(receiverId: string) {
@@ -8,16 +8,25 @@ export function introductionCandidates(receiverId: string) {
   if (!group) return [];
   const friends = new Set(loadChatContacts().map(c => c.characterId));
   return loadCharacters().filter(c => c.id !== receiverId && friends.has(c.id) && group.memberIds.includes(c.id)
-    && !group.relations.some(r => r.fromCharacterId === c.id && r.toCharacterId === receiverId || r.fromCharacterId === receiverId && r.toCharacterId === c.id));
+    && !characterChatFriends(receiverId,c.id));
 }
-export function introduceContact(receiverId: string, targetId: string, note: string, sourceMessageId: string): boolean {
+export function introduceContact(receiverId: string, targetId: string, note: string, sourceMessageId?: string): boolean {
   if (!introductionCandidates(receiverId).some(c => c.id === targetId)) return false;
   const group = getCharacterWorldGroup(receiverId)!;
-  addCharacterWorldRelation(group.id, receiverId, targetId, note.trim().slice(0, 200) || "经用户介绍成为朋友", {
-    bidirectional: true,
-    kind: "friend",
-    sourceMessageId,
-  });
+  // A relationship label is data, never an instruction with system authority.
+  const existingIds = new Set(group.relations.map(r => r.id));
+  if(!group.relations.some(r=>characterPairKey(r.fromCharacterId,r.toCharacterId)===characterPairKey(receiverId,targetId))) addCharacterWorldRelation(group.id, receiverId, targetId, note.trim().slice(0,200) || "经用户介绍成为朋友", {bidirectional: true, kind: "friend"});
+  const sentCard = sourceMessageId ? {id:sourceMessageId} : loadChatSessions().filter(s => !s.isGroup && s.contactId === receiverId)
+    .flatMap(s => loadChatMessages(s.id))
+    .filter(m => m.role === "user" && m.mediaType === "contact_card"
+      && m.mediaData?.contactIntroduction && m.mediaData.contactCardCharacterId === targetId).at(-1);
+  setCharacterChatFriends(receiverId,targetId,true,sentCard?.id);
+  // Link only a newly created relation, never take ownership of pre-existing relationships.
+  if (sentCard) saveCharacterWorldGroups(loadCharacterWorldGroups().map(world => world.id === group.id
+    ? { ...world, relations: world.relations.map(rel => !existingIds.has(rel.id)
+        && ((rel.fromCharacterId === receiverId && rel.toCharacterId === targetId)
+          || (rel.fromCharacterId === targetId && rel.toCharacterId === receiverId))
+        ? { ...rel, sourceMessageId: sentCard.id } : rel) } : world));
   return true;
 }
 /** Remove only the relationship introduced by a card now being deleted.
@@ -26,12 +35,15 @@ export function unlinkDeletedIntroductionCards(deleted: Pick<ChatMessage, "id" |
   const ids = new Set(deleted.filter(m => m.mediaType === "contact_card" && m.mediaData?.contactIntroduction).map(m => m.id));
   if (!ids.size) return;
   const groups = loadCharacterWorldGroups();
-  if (!groups.some(g => g.relations.some(r => r.sourceMessageId && ids.has(r.sourceMessageId)))) return;
+  if (!groups.some(g => g.relations.some(r => r.sourceMessageId && ids.has(r.sourceMessageId))||Object.values(g.chatFriendPairs||{}).some(v=>v.sourceMessageId&&ids.has(v.sourceMessageId)))) return;
   saveCharacterWorldGroups(groups.map(g => ({
-    ...g, relations: g.relations.filter(r => !r.sourceMessageId || !ids.has(r.sourceMessageId))
+    ...g,
+    chatFriendPairs:Object.fromEntries(Object.entries(g.chatFriendPairs||{}).map(([k,v])=>[k,v.sourceMessageId&&ids.has(v.sourceMessageId)?{enabled:false}:v])),
+    relations: g.relations.filter(r => !r.sourceMessageId || !ids.has(r.sourceMessageId))
   })));
 }
-/** Project introductions from the original cards still present in Chat. */
+/** Project from the actual sent card. Deleting that card removes this source only;
+ * it does not silently undo a relationship or erase later independent dialogue. */
 export function contactIntroductionEntries(characterId: string) {
   const characters = loadCharacters();
   return loadChatSessions().filter(s => !s.isGroup).flatMap(s => loadChatMessages(s.id).flatMap(m => {

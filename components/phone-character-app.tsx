@@ -1507,6 +1507,7 @@ function CharListView({
         <RelationLinkDialog
           fromName={nameById.get(linkTo.fromId) ?? "?"}
           toName={nameById.get(linkTo.toId) ?? "?"}
+          friendPair={[linkTo.fromId,linkTo.toId]}
           onConfirm={(label, options) => {
             addCharacterWorldRelation(currentGroup.id, linkTo.fromId, linkTo.toId, label, options);
             setLinkTo(null);

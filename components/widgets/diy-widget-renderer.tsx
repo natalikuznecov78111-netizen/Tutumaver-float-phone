@@ -34,13 +34,14 @@ function inlineJson(value: unknown): string {
   }
 }
 
-function injectCodeWidgetBridge(html: string, widgetId: string, config: Record<string, unknown> | undefined): string {
+function injectCodeWidgetBridge(html: string, widgetId: string, config: Record<string, unknown> | undefined, ownUpload = false): string {
   const bridge = `${DIY_WIDGET_GUARD_STYLE}<script>
 (function(){
   var SOURCE = ${inlineJson(CODE_WIDGET_BRIDGE_SOURCE)};
   var HOST_SOURCE = SOURCE + "-host";
   var widgetId = ${inlineJson(widgetId)};
   var initialConfig = ${inlineJson(config || {})};
+  var ownUpload = ${inlineJson(ownUpload)};
   var MAX_IMAGE_DIMENSION = 1000;
   var INLINE_IMAGE_LIMIT = 1500000;
   var IMAGE_QUALITY = 0.86;
@@ -270,6 +271,7 @@ function injectCodeWidgetBridge(html: string, widgetId: string, config: Record<s
   function autoWireImageUploads() {
     var inputs = Array.prototype.slice.call(document.querySelectorAll("input[type='file']"));
     inputs.forEach(function(input, index) {
+      if (ownUpload && !input.hasAttribute("data-tutu-host-upload")) return;
       var accept = input.getAttribute("accept") || "";
       if (accept && accept.indexOf("image") === -1 && accept.indexOf("*") === -1) return;
       if (input.__aiPhoneWidgetImageBound) return;
@@ -364,19 +366,20 @@ function isSerializableWidgetConfigValue(value: unknown, depth = 0): boolean {
   return false;
 }
 
-function sanitizeWidgetConfigPatch(value: unknown): Record<string, unknown> {
+function sanitizeWidgetConfigPatch(value: unknown, allowTutuGif = false): Record<string, unknown> {
   if (!isPlainObject(value)) return {};
   const patch: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     if (!key || key.length > 100) continue;
-    if (!isSerializableWidgetConfigValue(item)) continue;
+    const validGif = allowTutuGif && /gifPhoto$/.test(key) && typeof item === "string" && /^data:image\/gif;base64,[A-Za-z0-9+/]*={0,2}$/i.test(item) && item.length <= Math.ceil(10*1024*1024/3)*4+22;
+    if (!validGif && !isSerializableWidgetConfigValue(item)) continue;
     patch[key] = item;
   }
   return patch;
 }
 
 /** Picker preview for code widgets: real iframe, lazily mounted on first scroll into view. */
-function DIYCodePreview({ html }: { html: string }) {
+function DIYCodePreview({ html, glassClass = "" }: { html: string; glassClass?: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [mounted, setMounted] = useState(false);
 
@@ -395,7 +398,7 @@ function DIYCodePreview({ html }: { html: string }) {
   }, [mounted]);
 
   return (
-    <div ref={hostRef} className="w-full h-full relative rounded-[18px] overflow-hidden">
+    <div ref={hostRef} className={"w-full h-full relative rounded-[18px] overflow-hidden"+glassClass}>
       {mounted ? (
         <iframe
           srcDoc={html}
@@ -421,6 +424,12 @@ function DIYCodePreview({ html }: { html: string }) {
   );
 }
 
+function builtinGlassClass(template: DIYWidgetTemplate, config?: Record<string, unknown>): string {
+  if (template.id === "diy-builtin-tutu-01" || template.id === "diy-builtin-tutu-02") return " tutu-widget-glass";
+  if (template.id === "diy-builtin-tutu-08" && config?.tutuMaterial === "glass") return " tutu-widget-glass tutu-widget-glass-square";
+  return "";
+}
+
 export function DIYWidgetRenderer({ widget, preview, template, onConfigChange }: Props) {
   if (template.mode === "code") {
     // In the widget picker we render many candidates at once; mounting a live
@@ -429,7 +438,7 @@ export function DIYWidgetRenderer({ widget, preview, template, onConfigChange }:
     // card scrolls into view (placeholder until then) — true-to-life preview,
     // but only the on-screen few ever load.
     if (preview) {
-      return <DIYCodePreview html={template.htmlString || ""} />;
+      return <DIYCodePreview html={template.htmlString || ""} glassClass={builtinGlassClass(template, widget.config)} />;
     }
     return <DIYCodeWidgetFrame widget={widget} template={template} onConfigChange={onConfigChange} />;
   }
@@ -439,13 +448,15 @@ export function DIYWidgetRenderer({ widget, preview, template, onConfigChange }:
 
 function DIYCodeWidgetFrame({ widget, template, onConfigChange }: Omit<Props, "preview">) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const builtin = template.id.startsWith("diy-builtin-tutu-");
+  const ownUpload = builtin && !["diy-builtin-tutu-01","diy-builtin-tutu-03"].includes(template.id);
   const [srcDoc, setSrcDoc] = useState(() =>
-    injectCodeWidgetBridge(template.htmlString || "", widget.id, widget.config)
+    injectCodeWidgetBridge(template.htmlString || "", widget.id, widget.config, ownUpload)
   );
 
   useEffect(() => {
-    setSrcDoc(injectCodeWidgetBridge(template.htmlString || "", widget.id, widget.config));
-  }, [template.htmlString, widget.id]);
+    setSrcDoc(injectCodeWidgetBridge(template.htmlString || "", widget.id, widget.config, ownUpload));
+  }, [template.htmlString, widget.id, ownUpload]);
 
   useEffect(() => {
     const iframeWindow = iframeRef.current?.contentWindow;
@@ -465,17 +476,17 @@ function DIYCodeWidgetFrame({ widget, template, onConfigChange }: Omit<Props, "p
       if (data.source !== CODE_WIDGET_BRIDGE_SOURCE || data.type !== "saveConfig") return;
       if (data.widgetId !== widget.id) return;
       if (iframeRef.current?.contentWindow && event.source !== iframeRef.current.contentWindow) return;
-      const patch = sanitizeWidgetConfigPatch(data.patch);
+      const patch = sanitizeWidgetConfigPatch(data.patch, template.id === "diy-builtin-tutu-09");
       if (Object.keys(patch).length === 0) return;
       onConfigChange?.(widget.id, patch);
     }
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [onConfigChange, widget.id]);
+  }, [onConfigChange, widget.id, template.id]);
 
   return (
-    <div className="w-full h-full relative rounded-[18px] overflow-hidden" style={{ pointerEvents: 'auto' }}>
+    <div className={"w-full h-full relative rounded-[18px] overflow-hidden"+builtinGlassClass(template, widget.config)} style={{ pointerEvents: 'auto' }}>
       <iframe
         ref={iframeRef}
         srcDoc={srcDoc}

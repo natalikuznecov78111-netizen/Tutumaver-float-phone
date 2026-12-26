@@ -112,7 +112,7 @@ export async function generateVnCompletion(
 
   const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
     characterName: character.name,
-  }, {
+  }, { operation: "generateVnCompletion",
     appId: "vn",
     appTags: ["vn"],
   });
@@ -159,6 +159,7 @@ async function buildVnPromptMessages(
   ]);
 
   return assemblePromptPayload({
+    
     character,
     history: truncatedHistory,
     preset,
@@ -241,7 +242,7 @@ export async function summarizeVnChapter(
     lines.join("\n\n"),
   ].join("\n");
 
-  const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {
+  const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {appId:"vn",operation:"summarizeVnChapter",
     temperature: 0.3,
     max_tokens: 500,
   });
@@ -252,3 +253,4 @@ export async function summarizeVnChapter(
 
   return result.content;
 }
+

@@ -9,3 +9,34 @@
 .loadMoreComments:disabled{opacity:.62;cursor:default}
 
 .languageRow{display:flex!important;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid #edf0f2;background:#fff}.languageRow select{width:auto;max-width:62%;border:1px solid #d7e0e8;border-radius:8px;padding:8px;color:#315777;background:#f7f9fb;font:inherit}.editor .languageRow{padding:0 0 12px}.languageChoices button{display:flex;align-items:center;justify-content:space-between;width:100%;padding:14px 5px;border:0;border-bottom:1px solid #edf0f2;background:#fff;color:#28394a;font:inherit;text-align:left}.languageChoices button[aria-pressed="true"]{font-weight:650;color:#315777}
+
+/* Phone night mode: preserve the forum's original blue brand and invert repost captions. */
+:global([data-phone-appearance="night"]) .app {
+  --q-bg:#191c20;--q-card:#22262b;--q-field:#2b3036;--q-ink:#e9edf2;
+  --q-sub:#b2bdc8;--q-line:#383f47;--q-link:#a8c9e4;
+  background:var(--q-bg);color:var(--q-ink);color-scheme:dark;
+}
+:global([data-phone-appearance="night"]) .app :is(.content,.postRow,.settingsList button,.modeRow,.recipientList button,.commentComposer,.languageRow,.languageChoices button){background:var(--q-bg);color:var(--q-ink);border-color:var(--q-line)}
+:global([data-phone-appearance="night"]) .app :is(.dialog,.searchBox,.searchBox button){background:var(--q-card);color:var(--q-ink);border-color:var(--q-line)}
+:global([data-phone-appearance="night"]) .app :is(.categories,.detailHead,.body,.commentsTitle,.comment,.check,.apiFields,.imageListRow){border-color:var(--q-line)}
+:global([data-phone-appearance="night"]) .app :is(.postTitle,.original,.chineseText,.commentHead){color:var(--q-ink)}
+:global([data-phone-appearance="night"]) .app :is(.postMeta,.metaActions button,.commentTime,.hint,.editor label,.apiFields label,.imageLabel,.empty,.dialogTitle button,.recipientList p,.deleteComment,.categories button){color:var(--q-sub)}
+:global([data-phone-appearance="night"]) .app :is(.cat,.commentsTitle,.imageAction,.sectionTitle,.opBadge,.categories button.active,.languageChoices button[aria-pressed="true"],.searchBox button){color:var(--q-link)}
+:global([data-phone-appearance="night"]) .app :is(.editor input,.editor textarea,.editor select,.dialog textarea,.commentComposer input,.apiFields input,.languageRow select,.secondary,.repairButton,.imageListRow button,.fileButton,.loadMoreComments,.translationFold){background:var(--q-field);color:var(--q-ink);border-color:var(--q-line)}
+:global([data-phone-appearance="night"]) .app .searchBox input{color:var(--q-ink)}
+:global([data-phone-appearance="night"]) .app :is(input,textarea)::placeholder{color:var(--q-sub)}
+:global([data-phone-appearance="night"]) .app :is(.repost,.textImageTranslation){background:#f7f7f7;color:#151515}
+/* Text-image content is artwork, not a page surface. Preserve its original colors. */
+
+/* LAB 015: semantic contrast and native brand treatment. */
+:global([data-phone-appearance="night"]) .app{--blue:#253443;--q-bg:#191a1c;--q-card:#232529;--q-field:#303236;--q-ink:#e9ebee;--q-sub:#aeb4bb;--q-line:#383b40;--q-link:#a3c4dd}
+:global([data-phone-appearance="night"]) .app .top{background:var(--blue);color:#f0f3f6}
+:global([data-phone-appearance="night"]) .app .logoMark{background:#dae4ed;color:#253443}
+:global([data-phone-appearance="night"]) .app :is(.primary,.commentComposer button){background:#476681;color:#fff}
+:global([data-phone-appearance="night"]) .app .categories button.active{color:#b8d1e6}
+:global([data-phone-appearance="night"]) .app :is(.repost,.textImageTranslation){background:#e5e5e5;color:#1e1e1e}
+:global([data-phone-appearance="night"]) .app .opBadge{border-color:#637f94}
+
+/* LAB 015: full-page continuity. */
+
+:global([data-phone-appearance="night"]) .app{--q-bg:#242424;--q-card:#2b2c2e;--q-field:#333538;--q-line:#414347;--blue:#293642}

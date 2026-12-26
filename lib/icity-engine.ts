@@ -11,7 +11,7 @@ export async function askCity(instruction:string,data:unknown,characterId?:strin
  const id=characterId||loadCharacters()[0]?.id||'';const slot=resolveBinding(loadBindingConfig(),id,'diary');const api=loadApiConfigs().find(x=>x.id===(translation?(slot.translationApiConfigId||slot.apiConfigId):slot.apiConfigId));if(!api)throw Error('请先在设置中绑定日记 API');
  const parts:LLMContentPart[]=[{type:'text',text:JSON.stringify(data)}];
  for(const ref of photos.slice(0,4)){const url=ref.startsWith('asset://')?await getChatImageFromIndexedDB(ref.slice(8)):ref;if(!url)continue;const img=await new Promise<HTMLImageElement>((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(Error('配图读取失败'));i.src=url;});const ratio=Math.min(1,720/Math.max(img.width,img.height));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(img.width*ratio));canvas.height=Math.max(1,Math.round(img.height*ratio));canvas.getContext('2d')!.drawImage(img,0,0,canvas.width,canvas.height);parts.push({type:'image_url',image_url:{url:canvas.toDataURL('image/jpeg',.75)}});}
- const raw=await sendLLMRequest(api,null,[{role:'system',content:instruction+'\n这是虚构的日记平台。只使用给定内容，不得推测未提供的私人日程、聊天、日记或马甲真实身份。只返回 JSON，不要 Markdown。'},{role:'user',content:parts.length>1?parts:JSON.stringify(data)}],[],{characterName:'手记互动',userName:'用户'},{appId:'diary',skipOutputRegex:true,skipWorldline:true});
+ const raw=await sendLLMRequest(api,null,[{role:'system',content:instruction+'\n这是虚构的日记平台。只使用给定内容，不得推测未提供的私人日程、聊天、日记或马甲真实身份。只返回 JSON，不要 Markdown。'},{role:'user',content:parts.length>1?parts:JSON.stringify(data)}],[],{characterName:'手记互动',userName:'用户'},{ operation:translation?"日记翻译":instruction.split(/[。；\n]/)[0].slice(0,70),appId:'diary',appTags:['icity'],skipOutputRegex:true,skipWorldline:true});
  const clean=raw.replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,'');try{return JSON.parse(clean);}catch{throw Error('返回格式不正确，请重试');}
 }
 export async function generateCityWorld(){
@@ -32,3 +32,4 @@ export async function cityOriginalDraft(original:CityEntry,text:string,title:str
  const r=await askCity('将编辑后的简体中文正文和标题翻译成原帖所使用的语言。参考原帖判定语言，若原帖为简体中文则保留编辑内容。忠实翻译，不续写。返回 {text:string,title:string}。',{original:{text:original.text,title:original.title},editedChinese:{text,title}},original.author,[],true);
  if(typeof r.text!=='string'||(!r.text.trim()&&text.trim()))throw Error('翻译没有返回内容');return {text:r.text,title:typeof r.title==='string'?r.title:title};
 }
+

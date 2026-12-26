@@ -19,6 +19,8 @@ export type Character = {
   legacyUserRelationshipIdentityId?: string; // Frozen identity for old textual relationship migration
   timeZone?: string;       // IANA 时区，例如 America/New_York；空值表示跟随系统时间
   tags?: string[];
+  /** Explicit supporting-role classification; old cards fall back to 配角 tag. */
+  isSupportingCharacter?: boolean;
   createdAt: string;
   updatedAt: string;
 
@@ -43,3 +45,7 @@ export type CanvasBgItem = {
   zIndex: number;
   worldId?: string; // 所属世界画布；缺省 = 默认世界（存量数据零迁移）
 };
+
+export function isSupportingCharacter(card: Pick<Character, 'tags' | 'isSupportingCharacter'>): boolean {
+  return card.isSupportingCharacter ?? card.tags?.includes('配角') ?? false;
+}

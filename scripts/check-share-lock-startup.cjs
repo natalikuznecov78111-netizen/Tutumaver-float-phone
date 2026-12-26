@@ -21,7 +21,8 @@ function load(file, mocks, globals = {}) {
     decode() { return new Promise(resolve => { finishDecode = resolve; }); }
   }
   const { preparePhoneLockForFirstPaint: prepare } = load('lib/phone-lock-startup.ts', {
-    './phone-lock': { loadPhoneLock: () => config },
+    './phone-lock': { loadPhoneLock: () => config, resolvePhoneLockWallpaper:c=>c.wallpaper },
+    './theme-storage': {readThemeProfile:()=>({cssOverrides:{}})},
     './chat-asset-storage': { getChatImageFromIndexedDB: () => { assetReads++; return new Promise(resolve => { finishRead = resolve; }); } }
   }, { Image: ImageMock, document: { fonts: { load: async () => [] } } });
   assert.equal((await prepare()).config.enabled, false);
@@ -45,14 +46,20 @@ function load(file, mocks, globals = {}) {
   // A bad image must release startup with the default background.
   config = { ...config, wallpaper: 'https://example.invalid/broken.png' };
   const broken = load('lib/phone-lock-startup.ts', {
-    './phone-lock': { loadPhoneLock: () => config },
+    './phone-lock': { loadPhoneLock: () => config, resolvePhoneLockWallpaper:c=>c.wallpaper },
+    './theme-storage': {readThemeProfile:()=>({cssOverrides:{}})},
     './chat-asset-storage': { getChatImageFromIndexedDB: () => { throw Error('Direct URL must not query IDB'); } }
   }, { Image: class { set src(url) { this.onerror(); } }, console: { warn() {} } });
   assert.equal((await broken.preparePhoneLockForFirstPaint()).wallpaper, '');
 
   let date = new Date(2026, 10, 15, 13, 37);
+  const lockReact = { ...React, useState: initial => [initial === null ? date : initial, () => {}], useEffect() {}, useRef:value=>({current:value}), useId: () => 'test-clock' };
+  const clock=load('components/phone-lock-clock.tsx', {react:lockReact,'@/lib/phone-lock':{formatPhoneLockDate:()=> '日期',lockClockFont:()=> 'sans-serif',lockClockWeight:()=>300}}).PhoneLockClock;
   const lock = load('components/phone-lock-screen.tsx', {
-    react: { ...React, useState: initial => [initial === null ? date : initial, () => {}], useEffect() {}, useId: () => 'test-clock' },
+    './phone-lock-clock': {PhoneLockClock:clock},
+    '@/components/music/lock-music-player':{LockMusicPlayer:()=>null},
+    '@/lib/back-navigation':{useAppBack(){}},
+    react:lockReact,
     '@/lib/phone-lock': { loadPhoneLock: () => config, formatPhoneLockDate: () => '日期', hashPhonePin: async x => x }
   }).PhoneLockScreen;
   let markup = renderToStaticMarkup(lock({ ready: true, wallpaper: 'data:image/png;base64,test', onEnter() {} }));

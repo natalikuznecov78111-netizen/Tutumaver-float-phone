@@ -7,6 +7,7 @@ import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import {
     loadStickerPacks,
+    currentStickerUser, setStickerPackUsers,
     createStickerPack,
     deleteStickerPack,
     addStickerToPack,
@@ -169,6 +170,8 @@ function CreatePackDialog({
     const [name, setName] = useState("");
     const [note, setNote] = useState("");
     const [selectedCharIds, setSelectedCharIds] = useState<string[]>([]);
+    const user = currentStickerUser();
+    const [userIncluded, setUserIncluded] = useState(true);
 
     const handleToggle = (charId: string) => {
         setSelectedCharIds(prev =>
@@ -180,6 +183,7 @@ function CreatePackDialog({
         const trimmed = name.trim();
         if (!trimmed) return;
         const pack = createStickerPack(trimmed, note.trim());
+        setStickerPackUsers(pack.id, userIncluded ? [user.id] : []);
         for (const charId of selectedCharIds) {
             togglePackAssignment(pack.id, charId);
         }
@@ -188,7 +192,7 @@ function CreatePackDialog({
 
     return (
         <div className="modal-overlay" data-ui="modal" onClick={onCancel}>
-            <div className="modal-dialog" onClick={e => e.stopPropagation()}>
+            <div className="modal-dialog" role="dialog" aria-label="创建表情包组" onClick={e => e.stopPropagation()}>
                 <div className="modal-header">
                     <h3 className="modal-title">创建表情包组</h3>
                 </div>
@@ -218,10 +222,11 @@ function CreatePackDialog({
                             />
                         </div>
 
-                        {characters.length > 0 && (
+                        {(characters.length > 0 || user) && (
                             <div className="flex flex-col gap-1">
                                 <label className="menu-desc ml-1">应用角色</label>
                                 <div className="flex flex-wrap gap-2">
+                                    <button type="button" className="ui-chip" data-selected={userIncluded || undefined} onClick={() => setUserIncluded(v => !v)}>{user.name}（User）</button>
                                     {characters.map(c => (
                                         <button
                                             key={c.id}
@@ -233,6 +238,8 @@ function CreatePackDialog({
                                         </button>
                                     ))}
                                 </div>
+                                {selectedCharIds.length > 0 && <label className="flex items-center menu-desc" style={{columnGap:16,paddingBlock:8}}><input type="checkbox" style={{borderRadius:"50%",accentColor:"var(--c-accent)",margin:0,flexShrink:0}} checked={userIncluded} onChange={e => setUserIncluded(e.target.checked)}/><span style={{marginInlineStart:4}}>一起用</span></label>}
+                                <p className="menu-desc">只选 User 为我专用；只选角色为角色专用。角色收到单张后可以借用。</p>
                             </div>
                         )}
                     </div>
@@ -344,6 +351,13 @@ const StickerCard = memo(function StickerCard({
 function PackEditor({ pack, onBack }: { pack: StickerPack; onBack: () => void }) {
     const characters = loadCharacters();
     const [currentPack, setCurrentPack] = useState(pack);
+    const user = currentStickerUser();
+    const userIncluded = currentPack.userIdentityIds === undefined || currentPack.userIdentityIds.includes(user.id);
+    const toggleUser = () => {
+        const ids = currentPack.userIdentityIds ?? [user.id];
+        setStickerPackUsers(pack.id, userIncluded ? ids.filter(id => id !== user.id) : [...ids, user.id]);
+        refreshPack();
+    };
     const [urlMap, setUrlMap] = useState<Record<string, string>>({});
     const [assignedCharIds, setAssignedCharIds] = useState<string[]>([]);
     const [showAddDialog, setShowAddDialog] = useState(false);
@@ -523,8 +537,9 @@ function PackEditor({ pack, onBack }: { pack: StickerPack; onBack: () => void })
 
                 {/* Character assignment section */}
                 <div className="px-6 pt-4 pb-2 shrink-0">
-                    <div className="text-[calc(12px*var(--app-text-scale,1))] font-bold text-[var(--c-text)] opacity-60 uppercase mb-3 px-1 tracking-[0.1em]">智能角色绑定</div>
+                    <div className="text-[calc(12px*var(--app-text-scale,1))] font-bold text-[var(--c-text)] opacity-60 uppercase mb-3 px-1 tracking-[0.1em]">应用角色</div>
                     <div className="flex flex-wrap gap-2.5 px-1">
+                        <button type="button" className="ui-chip" data-selected={userIncluded || undefined} onClick={toggleUser}>{user.name}（User）</button>
                         {characters.map(c => {
                             const active = assignedCharIds.includes(c.id);
                             return (
@@ -540,6 +555,8 @@ function PackEditor({ pack, onBack }: { pack: StickerPack; onBack: () => void })
                         })}
                     </div>
                 </div>
+
+                {assignedCharIds.length > 0 && <label className="sticker-sharing-choice flex items-center px-6 pt-2 menu-desc" style={{columnGap:16,paddingBottom:8}}><input type="checkbox" style={{borderRadius:"50%",accentColor:"var(--c-accent)",margin:0,flexShrink:0}} checked={userIncluded} onChange={toggleUser}/><span style={{marginInlineStart:4}}>一起用</span></label>}
 
                 {/* Sticker grid canvas */}
                 <div className="flex-1 mt-4 bg-[var(--c-card)] rounded-t-[32px] p-6 shadow-[0_-8px_32px_rgba(0,0,0,0.02)] border-t border-[var(--c-card-border)]/30 min-h-0 overflow-y-auto">
@@ -1031,3 +1048,4 @@ function BatchAddStickerDialog({
         </div>
     );
 }
+

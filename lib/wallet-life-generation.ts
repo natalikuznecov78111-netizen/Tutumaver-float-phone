@@ -1,3 +1,4 @@
+import {withdrawYtbIncome} from "./ytb-runtime";
 import {sendLLMRequest} from "./chat-engine";
 import {loadCharacters} from "./character-storage";
 import {loadChatMessages,loadChatSessions,getChatMessagePreview} from "./chat-storage";
@@ -7,6 +8,26 @@ import {loadApiConfigs,loadBindingConfig,loadPresets,resolveBinding,resolveUserI
 import {WALLET_CURRENCIES,formatCurrencyAmount,getWalletCurrencyBalance,loadWalletState,saveWalletState,getActiveUserWalletIdentityId,roundWalletMoney,exchangeWalletAmount,walletResetReceipts} from "./wallet-storage";
 import {settleFixedWalletDraft,walletMonth} from "./wallet-fixed-rules";
 import type {WalletCurrency,WalletState,WalletTransaction} from "./wallet-types";
+// Amounts are expressed in the selected currency, never capped at a fixed face value.
+export function parseWalletGeneratedAmount(value: unknown, currency: WalletCurrency): number {
+  if (typeof value === "number") return Number.isFinite(value) ? value : NaN;
+  if (typeof value !== "string") return NaN;
+  let text = value.normalize("NFKC").trim().replace(/[,，\s]/g, "");
+  const aliases: Record<string,string[]> = {CNY:["人民币","人民币元","元","圆","RMB","¥"],KRW:["韩元","韩币","원","₩"],JPY:["日元","日币","円","¥"],USD:["美元","美金","US$","$"],EUR:["欧元","€"],HKD:["港元","港币","HK$"],TWD:["新台币","台币","NT$"],AUD:["澳元","澳币","A$"]};
+  for (const label of [currency,...(aliases[currency]||[])].sort((a,b)=>b.length-a.length)) {
+    if(text.toUpperCase().startsWith(label.toUpperCase())) text=text.slice(label.length);
+    if(text.toUpperCase().endsWith(label.toUpperCase())) text=text.slice(0,-label.length);
+  }
+  if (/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return Number(text);
+  const units: Record<string,number> = {"万亿":1e12,"兆":1e12,"조":1e12,"亿":1e8,"億":1e8,"억":1e8,"万":1e4,"萬":1e4,"만":1e4,"千":1e3,"천":1e3,"百":100,"백":100,"十":10,"십":10,"k":1e3,"m":1e6,"b":1e9,"t":1e12,"million":1e6,"billion":1e9,"trillion":1e12};
+  const parts = /^(\d+(?:\.\d+)?)(万亿|trillion|billion|million|兆|조|亿|億|억|万|萬|만|千|천|百|백|十|십|k|m|b|t)/i;
+  let total=0, previous=Infinity;
+  while(text){const m=text.match(parts);if(!m){if(previous!==Infinity&&/^\d+(?:\.\d+)?$/.test(text))return total+Number(text);return NaN;}const unit=units[m[2].toLowerCase()];if(unit>=previous)return NaN;total+=Number(m[1])*unit;previous=unit;text=text.slice(m[0].length);}
+  return previous===Infinity?NaN:total;
+}
+function validGeneratedAmount(amount:number,currency:WalletCurrency):boolean {
+  return Number.isFinite(amount)&&amount>=0&&Number.isSafeInteger(Math.round(amount*(currency==="KRW"||currency==="JPY"?1:100)));
+}
 type Entry = { direction: "income" | "expense"; currency: WalletCurrency; amount: number; title: string; detail: string; category: string; createdAt: string; credit?: boolean };
 function parseEntries(raw: string, start: number, end: number): Entry[] {
   const match = raw.match(/\[[\s\S]*\]/);
@@ -19,9 +40,9 @@ function parseEntries(raw: string, start: number, end: number): Entry[] {
     const r = row as Record<string, unknown>;
     const direction = r.direction === "income" || r.direction === "expense" ? r.direction : null;
     const currency = r.currency as WalletCurrency;
-    const amount = Number(r.amount);
+    const amount = parseWalletGeneratedAmount(r.amount,currency);
     const timestamp = Date.parse(String(r.createdAt || ""));
-    if (!direction || !WALLET_CURRENCIES.includes(currency) || !Number.isFinite(amount) || amount <= 0 || amount > 100000000 || !Number.isFinite(timestamp) || timestamp <= start || timestamp > end) return [];
+    if (!direction || !WALLET_CURRENCIES.includes(currency) || !validGeneratedAmount(amount,currency) || amount <= 0 || !Number.isFinite(timestamp) || timestamp <= start || timestamp > end) return [];
     const title = String(r.title || "").trim().slice(0, 100);
     if (!title) return [];
     return [{ direction, currency, amount, title, detail: String(r.detail || title).trim().slice(0, 350), category: String(r.category || (direction === "income" ? "收入" : "生活消费")).slice(0, 50), createdAt: new Date(timestamp).toISOString(), credit: r.account === "credit" && direction === "expense" }];
@@ -65,18 +86,27 @@ function matchesFixedEntry(e:Entry,w:WalletState):boolean{
  const text=`${e.title} ${e.detail} ${e.category}`.replace(/\s/g,'').toLowerCase();
  return(w.fixedRules||[]).some(r=>r.enabled&&r.currency===e.currency&&((r.kind==='income')===(e.direction==='income'))&&(text.includes(r.title.replace(/\s/g,'').toLowerCase())||(e.amount===r.amount&&/工资|薪|信托|月供|房租|还款|固定/.test(text))||(r.kind==='income'&&/工资|月薪|信托|固定收入/.test(text))||(r.kind==='debt'&&/月供|还款/.test(text))));
 }
-async function requestLiving(t:WalletTarget,w:WalletState,start:number,now:number,fresh:boolean):Promise<Entry[]>{
+async function requestLiving(t:WalletTarget,w:WalletState,start:number,now:number,fresh:boolean,initialize=false):Promise<{entries:Entry[];base?:number}>{
  const p=person(t),{api,preset}=apiFor(t),context=fresh?{chats:[],schedules:[]}:financialContext(t,w,start,now);
  const fixed=(w.fixedRules||[]).filter(r=>r.enabled).map(r=>`${r.title}，${r.kind}，${r.amount} ${r.currency}，每月${r.day==='last'?'月底':r.day+'日'}`).join('；');
- const prompt=`为虚构手机账户生成自然生活流水。只返回0到${Math.min(10,Math.max(1,Math.ceil((now-start)/86400000)*2))}项JSON数组，允许空数组。每项 direction(income或expense),currency(ISO),amount(正数),title(中文),detail(中文),category(中文),createdAt(ISO),account(debit或credit)。\n唯一当前人设：${p.text}\n经济情况：${w.wealthLevel||'按当前人设推断'}；收入来源：${w.incomeSources||'按当前人设推断，不凭空发工资'}。当前设定优先，不继承其他AU的职业、资产、车型、债务或消费。${fresh?'这是新账本初始化，没有旧账或其他APP历史可供继承。':''}\n${fixed?`固定收支由程序独立结算：${fixed}。这些来源及其同义描述绝不可再次生成；不要生成补发工资、固定信托、月供或固定项目的替代流水。只补充其他有明确生活依据的收支。`:'没有固定规则，可根据当前收入来源自然生成有依据的收入及支出，不要凭空发工资。'}\n时间范围：(${new Date(start).toISOString()},${new Date(now).toISOString()}]，首次最多一周，后续只补此区间，不要凑数。默认币种${w.primaryCurrency}，常用${(w.commonCurrencies||[]).join('、')}。现有各币余额：${WALLET_CURRENCIES.map(c=>`${c} ${getWalletCurrencyBalance(w,c)}`).join('；')}，不得生成付不起的支出。收入需要可靠人设依据。\n本账本允许的近期聊天：${context.chats.join('；')||'无'}；日程：${context.schedules.join('；')||'无'}。真实转账、红包、订单和平台收益另有账务，不要复刻或补单。商家、城市和消费水平符合所在地和新经济条件。${w.creditEnabled?'已开通信用卡，可有合理credit支出。':'未开通信用卡，全部debit。'}`;
- const raw=await sendLLMRequest(api,preset,[{role:'system',content:prompt},{role:'user',content:'给出这个账户的新流水JSON数组。'}],[],{characterName:p.character?.name,userName:p.identity?.name},{skipOutputRegex:true,appId:'wallet_living'});
- return parseEntries(raw,start,now).filter(e=>!matchesFixedEntry(e,w));
+ const prompt=`为虚构手机账户生成自然生活流水。只返回0到${Math.min(10,Math.max(1,Math.ceil((now-start)/86400000)*2))}项JSON数组，允许空数组。每项 direction(income或expense),currency(ISO),amount(正数),title(中文),detail(中文),category(中文),createdAt(ISO),account(debit或credit)。\n唯一当前人设：${p.text}\n经济情况：${w.wealthLevel||'按当前人设推断'}；收入来源：${w.incomeSources||'按当前人设推断，不凭空发工资'}。当前设定优先，不继承其他AU的职业、资产、车型、债务或消费。${fresh?'这是新账本初始化，没有旧账或其他APP历史可供继承。':''}\n${fixed?`固定收支由程序独立结算：${fixed}。这些来源及其同义描述绝不可再次生成；不要生成补发工资、固定信托、月供或固定项目的替代流水。只补充其他有明确生活依据的收支。`:'没有固定规则，可根据当前收入来源自然生成有依据的收入及支出，不要凭空发工资。'}\n时间范围：(${new Date(start).toISOString()},${new Date(now).toISOString()}]，首次最多一周，后续只补此区间，不要凑数。默认币种${w.primaryCurrency}，常用${(w.commonCurrencies||[]).join('、')}。现有各币余额：${WALLET_CURRENCIES.map(c=>`${c} ${getWalletCurrencyBalance(w,c)}`).join('；')}，不得生成付不起的支出。收入需要符合角色人设，但这是虚构账本，不要求聊天或日程中已有真实事件。主动根据经济情况、收入来源、职业与生活习惯虚构合理的非固定收入（如项目报酬、兼职、合作结算、奖金、家庭补贴、投资收益、退款等）；结合收入周期和本次时间范围，尽量同时提供收入与支出，尤其初始化一周账本时。不要习惯性只生成支出；只有当前设定或时间区间确实不适合收入时才省略收入，不为凑数重复固定收支。金额用对应币种的完整数值，优先纯数字。\n本账本允许的近期聊天：${context.chats.join('；')||'无'}；日程：${context.schedules.join('；')||'无'}。真实转账、红包、订单和平台收益另有账务，不要复刻或补单。商家、城市和消费水平符合所在地和新经济条件。${w.creditEnabled?'已开通信用卡，可有合理credit支出。':'未开通信用卡，全部debit。'}`;
+ const initPrompt=initialize?prompt+"\n本次为角色资产一体化初始化：前述数组格式改为唯一JSON对象 {\"baseAmount\":数字,\"entries\":数组}。baseAmount 为默认币种期初储蓄，不是收入流水，不包含本次固定收支或生活流水。上文现有余额为初始化前占位，规划支出时使用新期初储蓄、应结算的固定收支及本批收入，不要被零余额限制。固定收支仍由程序独立结算。":prompt;
+ const raw=await sendLLMRequest(api,preset,[{role:'system',content:initPrompt},{role:'user',content:initialize?'一次生成角色期初资产与具体收支JSON对象。':'给出这个账户的新流水JSON数组。'}],[],{characterName:p.character?.name,userName:p.identity?.name},{skipOutputRegex:true,appId:'wallet_living'});
+ if(initialize){
+  const match=raw.match(/\{[\s\S]*\}/);let out:Record<string,unknown>;
+  try{if(!match)throw Error();out=JSON.parse(match[0]);}catch{throw Error('角色初始资产与流水格式有误，请重试。');}
+  const base=parseWalletGeneratedAmount(out.baseAmount,w.primaryCurrency);
+  if(!validGeneratedAmount(base,w.primaryCurrency))throw Error('角色初始金额无效或超出安全记账精度，请重试。');
+  if(!Array.isArray(out.entries))throw Error('角色流水缺少有效数组，请重试。');
+  return{base,entries:parseEntries(JSON.stringify(out.entries),start,now).filter(e=>!matchesFixedEntry(e,w))};
+ }
+ return{entries:parseEntries(raw,start,now).filter(e=>!matchesFixedEntry(e,w))};
 }
 async function baseProposal(t:WalletTarget,w:WalletState,blind:boolean){
  const p=person(t),{api}=apiFor(t);
  const raw=await sendLLMRequest(api,null,[{role:'system',content:`依据当前人设建议初始储蓄金额，只返回JSON {"currency":"${w.primaryCurrency}","amount":数字,"explanation":"中文理由"}。金额必须合理、非负，信息模糊时保守估计。这是${blind?'隐蔽初始化':'供审核的建议'}，不是收入流水；不使用旧AU历史，不把本次尚未结算的固定收支提前计入。人设：${p.text}。经济情况：${w.wealthLevel||'未设置'}；收入来源：${w.incomeSources||'未设置'}。`},{role:'user',content:'给出建议基础金额。'}],[],{characterName:p.character?.name,userName:p.identity?.name},{skipOutputRegex:true,appId:'wallet_base'});
  const match=raw.match(/\{[\s\S]*\}/);if(!match)throw Error('无法解析建议金额，请重试。');let out:Record<string,unknown>;try{out=JSON.parse(match[0]);}catch{throw Error('无法解析建议金额，请重试。');}
- const amount=Number(out.amount);if(!Number.isFinite(amount)||amount<0||amount>1e9)throw Error('建议金额无效，请重试。');return{currency:w.primaryCurrency,amount:roundWalletMoney(amount,w.primaryCurrency),explanation:String(out.explanation||'根据当前人设建议。').slice(0,180)};
+ const amount=parseWalletGeneratedAmount(out.amount,w.primaryCurrency);if(!validGeneratedAmount(amount,w.primaryCurrency))throw Error('初始金额无法解析、为负数或超出安全记账精度，请重试。');return{currency:w.primaryCurrency,amount:roundWalletMoney(amount,w.primaryCurrency),explanation:String(out.explanation||'根据当前人设建议。').slice(0,180)};
 }
 export async function suggestWalletBase(ownerId?:string,blind=false,userIdentityId?:string){return baseProposal(userIdentityId?{userIdentityId}:captureWalletTarget(ownerId),loadWalletState(ownerId,userIdentityId),blind);}
 function applyLiving(w:WalletState,entries:Entry[],now:number){
@@ -96,15 +126,16 @@ function assertUnchanged(t:WalletTarget,snapshot:string,persona:string){if(JSON.
 export async function refreshWalletLiving(ownerId?:string):Promise<{count:number;skipped:number}>{
  const t=captureWalletTarget(ownerId),key=targetKey(t);if(running.has(key))throw Error('该账户正在生成，请稍后重试。');running.add(key);
  try{
-
+  withdrawYtbIncome(t.ownerId,t.userIdentityId);
   const original=read(t),snapshot=JSON.stringify(original),persona=person(t).text,now=Date.now();let draft={...original};
   const first=!draft.roleAssetsInitialized&&!walletHasMeaningfulHistory(draft);
+  if(first&&ownerId){const result=await requestLiving(t,draft,now-7*86400000,now,true,true);const base=result.base!;draft=settleFixedWalletDraft({...draft,balance:draft.primaryCurrency==='CNY'?base:0,currencyBalances:draft.primaryCurrency==='CNY'?{}:{[draft.primaryCurrency]:base},transactions:[],roleAssetsInitialized:true},now,roundWalletMoney);assertUnchanged(t,snapshot,persona);const applied=applyLiving(draft,result.entries,now);saveWalletState({...settleFixedWalletDraft(applied.state,now,roundWalletMoney),lastLivingRefreshAt:new Date(now).toISOString()},t.ownerId,t.userIdentityId);return{count:applied.count,skipped:applied.skipped};}
   if(first){const base=await baseProposal(t,draft,!!ownerId);draft={...draft,balance:base.currency==='CNY'?base.amount:0,currencyBalances:base.currency==='CNY'?{}:{[base.currency]:base.amount},transactions:[],roleAssetsInitialized:true};}
   else draft={...draft,roleAssetsInitialized:true};
   draft=settleFixedWalletDraft(draft,now,roundWalletMoney);
   const last=original.lastLivingRefreshAt?Date.parse(original.lastLivingRefreshAt):NaN,start=Number.isFinite(last)&&last<=now?last:now-7*86400000;
   if(now-start<60000){assertUnchanged(t,snapshot,persona);if(JSON.stringify(draft)!==snapshot)saveWalletState(draft,t.ownerId,t.userIdentityId);return{count:0,skipped:0};}
-  const entries=await requestLiving(t,draft,start,now,first);assertUnchanged(t,snapshot,persona);const applied=applyLiving(draft,entries,now);
+  const {entries}=await requestLiving(t,draft,start,now,first);assertUnchanged(t,snapshot,persona);const applied=applyLiving(draft,entries,now);
   saveWalletState({...settleFixedWalletDraft(applied.state,now,roundWalletMoney),lastLivingRefreshAt:new Date(now).toISOString()},t.ownerId,t.userIdentityId);return{count:applied.count,skipped:applied.skipped};
  }finally{running.delete(key);}
 }
@@ -115,9 +146,9 @@ export async function resetWalletAccount(t:WalletTarget):Promise<WalletState>{
   const blocked=new Set(old.blockedMessageIds||[]);
   for(const session of loadChatSessions().filter(s=>t.ownerId?(s.contactId===t.ownerId||!!s.isGroup&&!!s.participantIds?.includes(t.ownerId)):resolveUserIdentity(s.isGroup?undefined:s.contactId,s.isGroup?'group_chat':'chat')?.id===t.userIdentityId))for(const m of loadChatMessages(session.id))if(Date.parse(m.createdAt)<=now)blocked.add(m.id);
   let draft:WalletState={...old,financeEpoch:epoch,resetAt:new Date(now).toISOString(),balance:0,currencyBalances:{},cards:old.cards.map(c=>({...c,balance:0})),transactions:[],creditDebts:{},fixedSettlements:{},fixedDebtBalances:Object.fromEntries((old.fixedRules||[]).filter(r=>r.kind==='debt'&&r.debtTarget==='loan').map(r=>[r.id,r.principal||0])),lastLivingRefreshAt:undefined,roleAssetsInitialized:false,processedReferences:walletResetReceipts(old),blockedMessageIds:[...blocked]};
-  const base=await baseProposal(t,draft,!!t.ownerId);if(base.currency==='CNY')draft.balance=base.amount;else draft.currencyBalances[base.currency]=base.amount;
-  draft=settleFixedWalletDraft({...draft,roleAssetsInitialized:true},now,roundWalletMoney);
-  const entries=await requestLiving(t,draft,now-7*86400000,now,true);const applied=applyLiving(draft,entries,now);assertUnchanged(t,snapshot,persona);
+  let entries:Entry[];
+  if(t.ownerId){const result=await requestLiving(t,draft,now-7*86400000,now,true,true);const base=result.base!;if(draft.primaryCurrency==='CNY')draft.balance=base;else draft.currencyBalances[draft.primaryCurrency]=base;entries=result.entries;draft=settleFixedWalletDraft({...draft,roleAssetsInitialized:true},now,roundWalletMoney);}
+  else{const base=await baseProposal(t,draft,false);if(base.currency==='CNY')draft.balance=base.amount;else draft.currencyBalances[base.currency]=base.amount;draft=settleFixedWalletDraft({...draft,roleAssetsInitialized:true},now,roundWalletMoney);entries=(await requestLiving(t,draft,now-7*86400000,now,true)).entries;}const applied=applyLiving(draft,entries,now);assertUnchanged(t,snapshot,persona);
   return saveWalletState({...settleFixedWalletDraft(applied.state,now,roundWalletMoney),lastLivingRefreshAt:new Date(now).toISOString()},t.ownerId,t.userIdentityId,true);
  }finally{running.delete(key);}
 }

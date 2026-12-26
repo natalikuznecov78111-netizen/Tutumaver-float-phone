@@ -34,7 +34,7 @@ create table if not exists public.ai_phone_cloud_meta (
   updated_at timestamptz not null default now()
 );
 insert into public.ai_phone_cloud_meta (id, schema_version, updated_at)
-values ('personal-cloud', 3, now())
+values ('personal-cloud', 4, now())
 on conflict (id) do update set schema_version = excluded.schema_version, updated_at = excluded.updated_at;
 
 create table if not exists public.push_server_config (
@@ -49,6 +49,9 @@ create table if not exists public.push_server_config (
 alter table public.push_server_config add column if not exists cron_secret text;
 alter table public.push_server_config add column if not exists payload_key text;
 alter table public.push_server_config add column if not exists site_origin text;
+
+-- 首次升级需明确开启，通知订阅不代表允许调用模型。
+alter table public.push_server_config add column if not exists offline_enabled boolean not null default false;
 
 create table if not exists public.push_subscriptions (
   endpoint text primary key,
@@ -141,7 +144,8 @@ select cron.schedule('ai-phone-personal-push-jobs-scan', '* * * * *', $CRON$
   from (
     select id
       from public.push_jobs
-     where status = 'pending' and execute_at <= now() and kind in ('followup', 'reply_bailout', 'timed_task')
+     where status = 'pending' and execute_at <= now()
+       and exists (select 1 from public.push_server_config where id = 'main' and offline_enabled) and kind in ('followup', 'reply_bailout', 'timed_task')
      order by execute_at asc
      limit 10
   ) j;
@@ -156,3 +160,8 @@ select cron.unschedule(jobid)
 select cron.schedule('ai-phone-personal-push-cron-cleanup', '0 3 * * *', $CRON$
   delete from cron.job_run_details where end_time < now() - interval '3 days';
 $CRON$);
+
+-- 重新部署时保留关闭状态，不启动空扫描。
+select cron.unschedule(jobid) from cron.job
+where jobname in ('ai-phone-personal-push-jobs-scan','ai-phone-personal-push-cron-cleanup')
+and not exists (select 1 from public.push_server_config where id='main' and offline_enabled);

@@ -50,8 +50,6 @@ import { Avatar } from "@/components/ui/primitives";
 import { StoryHtmlRenderer, type StoryVoiceSegment } from "@/components/ui/story-html-renderer";
 import { StorySettingsPage, STORY_DEFAULT_STATUS_RENDER, STORY_DEFAULT_THEATER_RENDER } from "@/components/story/story-settings-page";
 import { loadCharacters } from "@/lib/character-storage";
-import { maybeRunSummarization } from "@/lib/memory-summarizer";
-import { incrementEventCounter } from "@/lib/memory-storage";
 import { loadBindingConfig, loadPresets, resolveBinding, resolveUserIdentity } from "@/lib/settings-storage";
 import {
   generateStoryCompletion,
@@ -1464,23 +1462,6 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }
       setStorageVersion((value) => value + 1);
 
-      const memoryCharacterIds = currentSession?.participantIds?.length ? currentSession.participantIds : [characterId];
-      const storyCharacters = memoryCharacterIds
-        .map((id) => characters.find((character) => character.id === id))
-        .filter((item): item is NonNullable<typeof item> => Boolean(item));
-      if (storyCharacters.length && !currentSession?.independentStory) {
-        void (async () => {
-          try {
-            for (const storyCharacter of storyCharacters) {
-              incrementEventCounter(storyCharacter.id);
-              incrementEventCounter(storyCharacter.id);
-              await maybeRunSummarization(storyCharacter.id, storyCharacter.name);
-            }
-          } catch (err) {
-            console.warn("[StoryApp] Memory counter/summarization failed:", err);
-          }
-        })();
-      }
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       const errText = error instanceof Error ? error.message : "剧情生成失败，请稍后再试。";
@@ -1551,14 +1532,6 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
       setStorageVersion((value) => value + 1);
 
-      if (!session.independentStory) {
-        for (const id of session.participantIds?.length ? session.participantIds : [characterId]) {
-          const item = characters.find((candidate) => candidate.id === id);
-          if (!item) continue;
-          incrementEventCounter(item.id);
-          void maybeRunSummarization(item.id, item.name).catch(() => undefined);
-        }
-      }
     }).catch((error) => {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       const text = error instanceof Error ? error.message : "剧情自动开场失败，请点击续写重试。";

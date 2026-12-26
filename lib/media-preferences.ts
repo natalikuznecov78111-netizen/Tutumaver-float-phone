@@ -1,11 +1,13 @@
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 export type MediaPreference = "none" | "text" | "balanced" | "free";
 export type PhotoDeliveryMode = "text" | "auto";
-export const MEDIA_APPS = { chat: "Chat", moments: "朋友圈", lysn: "LYSN", twitter: "X", weverse: "WVS Artist", diary: "iCity", theqoo: "Theqoo" } as const;
+export const MEDIA_APPS = { chat: "Chat", moments: "朋友圈", lysn: "LYSN", twitter: "X", weverse: "Weverse Artist", diary:"iCity", ytb:"YouTube", theqoo:"Theqoo" } as const;
 export type MediaApp = keyof typeof MEDIA_APPS;
 export type MediaPreferences = { global: MediaPreference; apps: Partial<Record<MediaApp, MediaPreference>>; delivery: Partial<Record<MediaApp, PhotoDeliveryMode>> };
-export const DEFAULT_PHOTO_DELIVERY: Record<MediaApp, PhotoDeliveryMode> = { chat: "text", lysn: "text", moments: "text", twitter: "text", weverse: "text", diary: "text", theqoo: "text" };
-export function effectivePhotoDelivery(_appId: string): PhotoDeliveryMode {
+/** Image creation is independent of the intent to share an image. */
+export const DEFAULT_PHOTO_DELIVERY: Record<MediaApp, PhotoDeliveryMode> = { chat:"text",lysn:"text",moments:"text",twitter:"text",weverse:"text",diary:"text",ytb:"text",theqoo:"text" };
+export function effectivePhotoDelivery(appId: string): PhotoDeliveryMode {
+  if (!(appId in DEFAULT_PHOTO_DELIVERY)) return "text";
   return "text";
 }
 const KEY = "ai_phone_media_preferences_v1";
@@ -32,7 +34,7 @@ export function mediaPreferencePrompt(appId: string, actorId: string): string {
   if (!(appId in MEDIA_APPS)) return "";
   const mode = effectiveMediaPreference(appId,actorId);
   const recent = (decisions()[`${appId}:${actorId}`] || []).filter(item => Date.now() - item.at < 86400000);
-  const baseline = appId === "diary" ? "匿名日记可按生活内容自然配图，文字描述不调用角色相册。" : appId === "chat" || appId === "lysn" ? "这是聊天渠道，基础习惯明显少图。" : appId === "moments" ? "朋友圈适合生活记录，配图可以比聊天自然地多一些。" : appId === "twitter" ? "X 以短文字为主，偶尔配图。" : "WVS 艺人分享比私聊更适合配图，但不要求每帖有图。";
+  const baseline = appId === "diary" ? "匿名日记可按生活内容自然配图，文字描述不调用角色相册。" : appId === "chat" || appId === "lysn" ? "这是聊天渠道，基础习惯明显少图。" : appId === "moments" ? "朋友圈适合生活记录，配图可以比聊天自然地多一些。" : appId === "twitter" ? "X 以短文字为主，偶尔配图。" : "Weverse 艺人分享比私聊更适合配图，但不要求每帖有图。";
   return ["AI 配图倾向（仅主动发图，不约束用户手动图片或明确的索图请求）：", baseline,
     mode === "none" ? "纯文字：不要主动提出图片，不生成图片描述或图片标记。" : mode === "text" ? "文字优先：纯文字是默认；只有明确的视觉分享动机才发图，普通问候、疲惫或闲聊不要配图。" : mode === "balanced" ? "平衡：先判断视觉动机，生活记录、工作后台、旅行、食物、穿搭可自然配图，仍应有纯文字内容。" : "多发图：有自然视觉内容时积极配图，仍按平台与人设判断。",
     "先判断是否值得发图，再决定相册匹配或生图。相册丰富不是发图理由。不发图时不要填写照片描述、photoId 或发图标记。",
@@ -43,7 +45,7 @@ export function mediaPreferencePrompt(appId: string, actorId: string): string {
 }
 export function allowMediaIntent(appId: string, actorId: string, description: string, reason?: string, explicitlyRequested = false): boolean {
   if (!description.trim()) return false;
-  if (!explicitlyRequested && effectiveMediaPreference(appId,actorId) === "none") return false;
+  if(!explicitlyRequested&&effectiveMediaPreference(appId,actorId)==="none")return false;
   if (explicitlyRequested || effectiveMediaPreference(appId,actorId) === "free") return true;
   const recent = (decisions()[`${appId}:${actorId}`] || []).filter(item => Date.now() - item.at < 86400000);
   const last = recent.at(-1); const consecutive = last?.image && recent.at(-2)?.image;
@@ -53,10 +55,9 @@ export function allowMediaIntent(appId: string, actorId: string, description: st
   return true;
 }
 
-// 076: Per-app/character photo-source overrides. Preserves the share edition's existing media defaults.
 export type MediaScope={intent?:MediaPreference;source?:'album_only'|'album_then_generated'|'generated_only'};
 export type MediaScopeSettings={global:MediaScope;apps:Record<string,MediaScope>;actors:Record<string,MediaScope>;actorApps:Record<string,MediaScope>};
-const MEDIA_SCOPES_KEY='ai_phone_media_scopes_v1';registerKvMigration(MEDIA_SCOPES_KEY);
-export function loadMediaScopes():MediaScopeSettings{try{const v=JSON.parse(kvGet(MEDIA_SCOPES_KEY)||'{}');return{global:v.global||{},apps:v.apps||{},actors:v.actors||{},actorApps:v.actorApps||{}};}catch{return{global:{},apps:{},actors:{},actorApps:{}};}}
-export function saveMediaScopes(v:MediaScopeSettings){kvSet(MEDIA_SCOPES_KEY,JSON.stringify(v));}
+const SCOPES='ai_phone_media_scopes_v1';registerKvMigration(SCOPES);
+export function loadMediaScopes():MediaScopeSettings{try{const v=JSON.parse(kvGet(SCOPES)||'{}');return{global:v.global||{},apps:v.apps||{},actors:v.actors||{},actorApps:v.actorApps||{}};}catch{return{global:{},apps:{},actors:{},actorApps:{}};}}
+export function saveMediaScopes(v:MediaScopeSettings){kvSet(SCOPES,JSON.stringify(v));}
 export function mediaScope(app:string,actor?:string):MediaScope{const v=loadMediaScopes();return{...v.global,...v.apps[app],...(actor?v.actors[actor]:{}),...(actor?v.actorApps[actor+':'+app]:{})};}

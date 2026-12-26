@@ -1,3 +1,4 @@
+import {resolveImageSubjects} from './image-subjects';
 import type { ImageGenerationSettings, NovelAiPreset } from "./settings-types";
 import { loadBindingConfig, loadImageGenerationSettings, resolveBinding, resolveUserIdentity, DEFAULT_NOVELAI_PRESET } from "./settings-storage";
 import { applyImageGenerationBinding } from "./image-generation-binding";
@@ -756,6 +757,7 @@ export async function generateImageFromConfiguredApi(params: {
   appId?: string;
   useReferenceImage?: boolean;
   includeUserReference?: boolean;
+  userReferenceMode?: "solo" | "duo";
   /** Explicitly suppress all role-specific image and text identity references (strangers/scenery). */
   omitCharacterReference?: boolean;
   settings?: ImageGenerationSettings;
@@ -773,8 +775,9 @@ export async function generateImageFromConfiguredApi(params: {
         resolveBinding(loadBindingConfig(), params.characterId, params.appId).imageConfigId,
       );
   if (!settings.enabled) return null;
+  const subjects=resolveImageSubjects(params);
   // Freeze this identity at generation start, even if bindings change while reading assets.
-  const generationUserIdentity = params.includeUserReference ? resolveUserIdentity(params.characterId, params.appId) : null;
+  const generationUserIdentity = subjects.user ? resolveUserIdentity(params.characterId, params.appId) : null;
 
 
   const description = params.description.trim();
@@ -792,7 +795,7 @@ export async function generateImageFromConfiguredApi(params: {
 
     const positiveParts: string[] = [];
     if (activePreset.positivePrompt?.trim()) positiveParts.push(activePreset.positivePrompt.trim());
-    const characterFeaturePrompt = params.characterId && !params.omitCharacterReference
+    const characterFeaturePrompt = subjects.character && params.characterId
       ? settings.characterReferences?.[params.characterId]?.featurePrompt?.trim()
       : "";
     const activeUser = generationUserIdentity;
@@ -800,6 +803,7 @@ export async function generateImageFromConfiguredApi(params: {
     if (characterFeaturePrompt) positiveParts.push(`角色外貌：${characterFeaturePrompt}`);
     if (userFeaturePrompt) positiveParts.push(`当前用户${activeUser?.name ? `「${activeUser.name}」` : ""}外貌：${userFeaturePrompt}`);
     if (description) positiveParts.push(description);
+    positiveParts.push(subjects.instruction);
     const fullPrompt = positiveParts.join(", ");
 
     const novelAiRequestMode = settings.novelai?.requestMode || settings.requestMode;
@@ -830,7 +834,7 @@ export async function generateImageFromConfiguredApi(params: {
   const openaiSettings = openaiPreset ? { ...settings, ...openaiPreset } : settings;
   if (!openaiSettings.apiKey.trim() || !openaiSettings.baseUrl.trim() || !openaiSettings.model.trim()) return null;
 
-  const reference = params.characterId && !params.omitCharacterReference
+  const reference = subjects.character && params.characterId
     ? settings.characterReferences?.[params.characterId] : undefined;
   const shouldUseReference = Boolean(params.useReferenceImage && reference?.assetId && reference.enabled !== false);
   // The image settings are the sole source of fixed-face references. Photos' current traits remain separate.
@@ -852,7 +856,7 @@ export async function generateImageFromConfiguredApi(params: {
   }
   const currentUser = generationUserIdentity;
   const userReference = currentUser ? settings.userReferences?.[currentUser.id] : undefined;
-  if (params.includeUserReference && userReference?.assetId && userReference.enabled !== false) {
+  if (subjects.user && userReference?.assetId && userReference.enabled !== false) {
     const userImage = await getChatImageFromIndexedDB(userReference.assetId).catch(() => null);
     if (userImage) {
       const normalized = await normalizeReferenceImageForEdit(userImage, userReference.faceCrop).catch(() => null);
@@ -864,7 +868,7 @@ export async function generateImageFromConfiguredApi(params: {
   }
   throwIfAborted(params.signal);
   const characterPrompt = reference?.featurePrompt?.trim() || "";
-  const userPrompt = params.includeUserReference ? userReference?.featurePrompt?.trim() || "" : "";
+  const userPrompt = subjects.user ? userReference?.featurePrompt?.trim() || "" : "";
   const characterName = params.characterId
     ? loadCharacters().find(person => person.id === params.characterId)?.name || "当前聊天角色"
     : "当前聊天角色";
@@ -879,10 +883,9 @@ export async function generateImageFromConfiguredApi(params: {
     characterPrompt ? `【角色固定外观】${characterPrompt}` : "",
     userPrompt ? `【当前用户${currentUser?.name ? `「${currentUser.name}」` : ""}固定外观】${userPrompt}` : "",
     ...imageIdentityInstructions,
-    params.includeUserReference && params.characterId && !params.omitCharacterReference && (characterPrompt || rawReferenceImageDataUrl)
-      ? `【双人身份规则】角色「${characterName}」和用户「${userName}」是两位不同的人。需要合照时必须同时出现、各自保留自己的面部特征；不要交换脸、混合五官、把两人合并成一个人，也不要让两人都长成同一张参考图的样子。`
-      : "",
-  ].filter(Boolean).join("\n\n"), openaiSettings.extraPrompt);
+    openaiSettings.extraPrompt,
+    subjects.instruction,
+  ].filter(Boolean).join("\n\n"), "");
 
   const data = openaiSettings.requestMode === "direct"
     ? await generateImageDirect({ settings: openaiSettings, prompt, referenceImageDataUrls, signal: params.signal })

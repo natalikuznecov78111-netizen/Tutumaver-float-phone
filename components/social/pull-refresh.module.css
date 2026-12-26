@@ -1,0 +1,4 @@
+.root{overflow:auto;overscroll-behavior-y:contain;min-height:0}.indicator{height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;flex:none;color:inherit;transition:height .22s ease;color:#929298}.indicator svg{transform:rotate(var(--turn,0deg))}.indicator[data-armed=true]{color:var(--pull-theme,#e8192f)}.indicator[data-loading=true]{height:44px!important;color:var(--pull-theme,#e8192f)}.indicator[data-loading=true] svg{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+
+
+.root[data-pulling=true]>.indicator{transition:none}.indicator svg{flex:none}

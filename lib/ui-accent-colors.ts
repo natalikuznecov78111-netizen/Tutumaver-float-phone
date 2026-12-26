@@ -12,6 +12,7 @@ export const BINDING_ACCENTS = {
 } as const;
 
 export const CONTENT_APP_ACCENTS: Record<ContentAppId, string> = {
+    netflix: "#E50914",
     novel: "#333333",
     twitter: "#171717",
     theqoo: "#315777",
@@ -35,6 +36,7 @@ export const CONTENT_APP_ACCENTS: Record<ContentAppId, string> = {
     vn: "#7C3AED",
     adventure: "#F97316",
     weverse: "#18CDB2",
+    ytb: "#F01831",
     lysn: "#709BE5",
     sms: "#43BB71",
 };

@@ -8,7 +8,6 @@ import { stripHallucinatedTimestamps } from "./llm-provider-adapter";
 import { MacroEngine } from "./macro-engine";
 import { getActiveAppTags } from "./content-tag-utils";
 import { loadChatMessages, loadChatSessions } from "./chat-storage";
-import { hasAccountPushSubscription } from "./push-client";
 import { isPersonalPushCloudActive, personalPushFetch } from "./personal-push-cloud";
 import { removeTimedWakeSchedule } from "./timed-wake-storage";
 
@@ -59,15 +58,14 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
     if (!isPersonalPushCloudActive()) return;
     if (consuming) return;
     if (options?.force !== true && Date.now() - lastConsumeAt < OUTBOX_FOREGROUND_CHECK_INTERVAL_MS) return;
-    // 没有任何设备订阅推送时，服务端不可能产生普通离线回传；避免所有在线用户空轮询。
-    if (!(await hasAccountPushSubscription())) return;
+    // 即使关闭生成或通知，也要回收已写入的消息。
     consuming = true;
     lastConsumeAt = Date.now();
     const passStartMs = Date.now();
     try {
         // 共享回传箱已停用，只读取用户自己的 Supabase。
         const sources: Array<"personal" | "shared"> = ["personal"];
-        const handledTriggerKeys = new Set<string>();
+        const handledEntryIds = new Set<string>();
         for (const source of sources) {
           for (let batch = 0; batch < MAX_OUTBOX_BATCHES_PER_PASS; batch += 1) {
             const response = await (source === "personal"
@@ -82,7 +80,7 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
             const consumedIds: string[] = [];
             for (const entry of entries) {
                 try {
-                    if (entry.trigger_key && handledTriggerKeys.has(entry.trigger_key)) {
+                    if (handledEntryIds.has(entry.id)) {
                         consumedIds.push(entry.id);
                         continue;
                     }
@@ -92,7 +90,7 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
                     // Normal Chat offline messages below remain unchanged.
                     if (["bridge", "shortcut_delivery_error"].includes(String((meta as { kind?: string }).kind ?? ""))) {
                         consumedIds.push(entry.id);
-                        if (entry.trigger_key) handledTriggerKeys.add(entry.trigger_key);
+                        handledEntryIds.add(entry.id);
                         continue;
                     }
                     const sessionId = meta.sessionId || entry.session_id || "";
@@ -116,14 +114,16 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
 
                     const followUpIndex = typeof meta.followUpIndex === "number" ? meta.followUpIndex : undefined;
                     const existingMessages = loadChatMessages(sessionId);
-                    if (followUpIndex && existingMessages.some(m => m.role === "assistant" && m.followUpIndex === followUpIndex)) {
+                    const armAtMs = typeof meta.armAt === "string" ? Date.parse(meta.armAt) : NaN;
+                    if (followUpIndex && existingMessages.some(m => m.role === "assistant"
+                        && m.followUpIndex === followUpIndex
+                        && (!Number.isFinite(armAtMs) || Date.parse(m.createdAt) >= armAtMs))) {
                         clearTimedWakeIfHandled(entry.trigger_key);
                         consumedIds.push(entry.id);
-                        if (entry.trigger_key) handledTriggerKeys.add(entry.trigger_key);
+                        handledEntryIds.add(entry.id);
                         continue;
                     }
 
-                    const armAtMs = typeof meta.armAt === "string" ? Date.parse(meta.armAt) : NaN;
                     if (Number.isFinite(armAtMs) && existingMessages.some(m => {
                         if (m.role !== "assistant") return false;
                         const createdMs = Date.parse(m.createdAt);
@@ -131,7 +131,7 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
                     })) {
                         clearTimedWakeIfHandled(entry.trigger_key);
                         consumedIds.push(entry.id);
-                        if (entry.trigger_key) handledTriggerKeys.add(entry.trigger_key);
+                        handledEntryIds.add(entry.id);
                         continue;
                     }
 
@@ -168,7 +168,7 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
                     if (hasVisible && newCount < 10) scheduleFollowUp(sessionId, newCount, stateValues);
                     clearTimedWakeIfHandled(entry.trigger_key);
                     consumedIds.push(entry.id);
-                    if (entry.trigger_key) handledTriggerKeys.add(entry.trigger_key);
+                    handledEntryIds.add(entry.id);
                 } catch (err) {
                     console.warn("[PushOutbox] merge failed for entry:", entry.id, err);
                 }

@@ -56,3 +56,20 @@
 .city-notice-setting { min-height:42px; padding:0 1px 10px; border-bottom:1px solid #8882; font-size:inherit; --notice-accent:#5d6beb; }
 
 .city-account-row .city-account-controls{display:flex;flex:none;gap:6px;align-items:center}.city-app .city-account-controls button{padding:6px 9px;min-height:30px;font-size:calc(12px * var(--app-text-scale,1));white-space:nowrap;border:1px solid var(--city-line);border-radius:6px}.city-app .city-remove-account{font-size:calc(12px * var(--app-text-scale,1));color:#c35c68;padding:8px 12px;min-height:32px;white-space:nowrap}.city-sheet>.city-remove-account{margin-top:10px;border:1px solid var(--city-line);border-radius:6px;display:flex;margin-left:auto}
+
+.city-npc-fold{padding:8px 0;font-size:calc(11px * var(--app-text-scale,1));line-height:1.5;color:var(--city-muted);white-space:nowrap;cursor:pointer}.city-avatar-grid>button{font-size:calc(11px * var(--app-text-scale,1))}.city-avatar-grid .city-avatar{flex:none;max-width:100%;aspect-ratio:1/1;box-sizing:border-box}
+
+/* LAB 015: keep iCity's quiet paper style without the bright vintage cast. */
+.city-app[data-city-theme=night]{--city-bg:#222;--city-paper:#292929;--city-text:#e5e5e5;--city-muted:#aaa;--city-line:#3c3c3c;--city-soft:#303030}
+.city-app[data-city-theme=night] .city-book{background:hsl(var(--book-hue) 7% 26%);color:#dedbd7;border-color:#ffffff12;box-shadow:3px 6px 10px #0004,inset 7px 0 #0002}
+.city-app[data-city-theme=night] .city-book-spine{border-color:#ffffff12}
+.city-app[data-city-theme=night] .city-profile-cover:not([style]){background:linear-gradient(155deg,#424951,#323a44 60%,#424950)}
+.city-app[data-city-theme=night] .city-bottom .active{color:#c9d7e7}
+.city-app[data-city-theme=night] .city-bottom .active .city-nav-icon{filter:brightness(1.25)}
+.city-app[data-city-theme=night] .city-tabs button:not(.active){color:#aaa}
+.city-app[data-city-theme=night] :is(.city-feed-heading,.city-author small,.city-entry footer){color:var(--city-muted)}
+
+/* LAB 015: full-page continuity. */
+
+.city-app[data-city-theme=night]{--city-bg:#242424;--city-paper:#2a2a2a}
+.city-app[data-city-theme=night] .city-book{background:#383838;color:#e2e2e2}

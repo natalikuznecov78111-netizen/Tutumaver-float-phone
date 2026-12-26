@@ -1,3 +1,4 @@
+import type { RawMemoryProjection } from './raw-memory-dialogue';
 import { queueNativeMemoryUpdate } from "./native-memory-update";
 import {revokeMemorySources} from "./memory-event-meta";
 import type { SocialMedia } from './social-media';
@@ -43,6 +44,7 @@ export type TwitterAction = { id: string; actorId: string; targetPostId: string;
 export type TwitterPendingReply = { id: string; commentId: string; targetPostId: string; createdAt: number; attempts: number };
 export type TwitterEngagement = { likes: number; reposts: number; views: number; comments: number };
 export type TwitterPost = {
+  memoryBatchId?:string;
   refreshBatch?: number;
   refreshScope?: string;
   media?: SocialMedia;
@@ -75,6 +77,7 @@ export type TwitterPost = {
 export type TwitterSnapshot={comments?:TwitterSnapshot[];id:string;authorId:string;name:string;handle:string;avatar?:string;original:string;translated?:string;imageRef?:string;imageRefs?:string[];imageDescription?:string;createdAt:number};
 export type TwitterMessage = { postSnapshot?:TwitterSnapshot; identitySnapshot?: Record<string,boolean>; id: string; role: "user" | "character"; original: string; translated?: string; replyToId?: string; createdAt: number };
 export type TwitterConversation = {
+  hiddenFromList?: boolean;
   id: string;
   characterId: string;
   userAccountId?: string;
@@ -214,7 +217,7 @@ export function saveTwitterState(state: TwitterState): void {
   if (removed.length) revokeMemorySources(removed);
   const oldIds = new Set(previous.posts.map(p=>p.id));
   state = {...state,posts:state.posts.map(p=>{ if(p.identitySnapshot)return p;if(oldIds.has(p.id))return {...p,identitySnapshot:previous.posts.find(t=>t.id===p.id)?.identitySnapshot}; const parent=state.posts.find(t=>t.id===p.replyToId);if(!parent)return p;return {...p,identitySnapshot:{[p.authorId]:twitterRecognizes(state,parent.authorId,p.authorId),[parent.authorId]:twitterRecognizes(state,p.authorId,parent.authorId)}};})};
-  state={...state,conversations:state.conversations.map(c=>({...c,messages:c.messages.map(m=>{
+  state={...state,conversations:state.conversations.map(c=>({...c,hiddenFromList:c.messages.some(m=>!previous.conversations.find(t=>t.id===c.id)?.messages.some(n=>n.id===m.id))?false:c.hiddenFromList,messages:c.messages.map(m=>{
    if(m.identitySnapshot)return m;const old=previous.conversations.find(t=>t.id===c.id)?.messages.find(t=>t.id===m.id);
    if(old)return {...m,identitySnapshot:old.identitySnapshot};const a=c.userAccountId||"user",b=c.recipientAccountId||c.characterId;
    return {...m,identitySnapshot:{[a]:twitterRecognizes(state,b,a),[b]:twitterRecognizes(state,a,b)}};
@@ -257,16 +260,17 @@ export function getTwitterPrivateAccountContext(characterId: string): string {
   return `你自己在 X 的小号是 @${alternate.handle}，对外身份为“${(alternate.identity || alternate.bio || "普通账号").slice(0, 600)}”。这条真实归属是私下信息，路人、评论者和公众默认不知道。用户在一对一聊天问起时，可按你的人设自行决定告诉、卖关子或拒绝；不要在公开发言中无端暴露关联。`;
 }
 
-export function loadTwitterProjectionEntries(characterId: string, afterTimestamp?: string): Array<{ id: string; timestamp: string; content: string; shared?: boolean;sourceKeys?:string[] }> {
+export function loadTwitterProjectionEntries(characterId: string, afterTimestamp?: string): RawMemoryProjection[] {
  const state=loadTwitterState(); const own=new Set([characterId,`${characterId}:alt`]);
- const entries:Array<{id:string;timestamp:string;content:string;shared?:boolean;sourceKeys?:string[]}>=[];
+ const entries:RawMemoryProjection[]=[];
  const label=(id:string,known:boolean)=>{ const p=id==="user"?state.profile:state.accounts[id]||state.characterProfiles[id];return `${p?.name||"网友"}${known?`（身份已知：${id.startsWith("user")?resolveUserIdentity()?.name||"User":loadCharacters().find(c=>c.id===id.replace(/:alt$/,""))?.name||"角色"}）`:"（仅知网名）"}`;};
  const samples:Record<string,number>={};
+ const byId=new Map(state.posts.map(p=>[p.id,p]));const rootPost=(id:string)=>{const visited=new Set<string>();while(!visited.has(id)){visited.add(id);const parent=byId.get(id)?.replyToId;if(!parent||!byId.has(parent))break;id=parent;}return id;};
  for(const p of [...state.posts].sort((a,b)=>a.createdAt-b.createdAt)) {
  if(!Number.isFinite(p.createdAt))continue;
  if(!p.replyToId && own.has(p.authorId)) {
-   const body = p.original.trim().slice(0, 500) || p.imageDescription?.trim().slice(0, 500) || "图片帖";
-   entries.push({ sourceKeys: [`twitter:post:${p.id}`], id: `twitter_own_${p.id}`, timestamp: new Date(p.createdAt).toISOString(), content: `你在 X 发了帖：“${body}”。账号的已知身份范围保持原样。` });
+   const body = p.original.trim() || p.imageDescription?.trim() || "图片帖";
+   entries.push({ memoryEventGroup:`twitter:post:${p.id}`,memoryCountGroup:`twitter:batch:${p.id}:${p.memoryBatchId||p.id}`,sourceKeys: [`twitter:post:${p.id}`], id: `twitter_own_${p.id}`, timestamp: new Date(p.createdAt).toISOString(), content: `你在 X 发了帖：“${body}”。账号的已知身份范围保持原样。` });
    continue;
  }
  const target=state.posts.find(t=>t.id===p.replyToId);if(!target)continue;
@@ -276,19 +280,22 @@ export function loadTwitterProjectionEntries(characterId: string, afterTimestamp
  const snapshot=p.identitySnapshot || {[viewer]:!other.endsWith(":alt"),[other]:!viewer.endsWith(":alt")}; const mutual=viewer.replace(/:alt$/,"")!==other.replace(/:alt$/,"")&&snapshot[viewer]===true&&snapshot[other]===true;
  const interaction=sent||answered||mutual;
  if(!interaction){if((samples[target.id]||0)>=2)continue;samples[target.id]=(samples[target.id]||0)+1;}
- entries.push({sourceKeys:[`twitter:post:${p.id}`],id:`twitter_${p.id}`,timestamp:new Date(p.createdAt).toISOString(),shared:interaction&&mutual,content:`${interaction?"X 实际回复互动":"X 留意到的评论（未互动）"}：${label(target.authorId,sent?snapshot[viewer]===true:true)}发帖“${target.original.slice(0,300)}”；${label(p.authorId,received?snapshot[viewer]===true:true)}回复“${p.original.slice(0,300)}”。仅供参与者记忆，不能据此公开隐藏身份。`});
+ entries.push({memoryEventGroup:`twitter:post:${rootPost(target.id)}`,memoryCountGroup:`twitter:batch:${rootPost(target.id)}:${p.memoryBatchId||rootPost(target.id)}`,sourceKeys:[`twitter:post:${p.id}`],id:`twitter_${p.id}`,timestamp:new Date(p.createdAt).toISOString(),shared:interaction&&mutual,content:`${interaction?"X 实际回复互动":"X 留意到的评论（未互动）"}：${label(target.authorId,sent?snapshot[viewer]===true:true)}发帖“${target.original}”；${label(p.authorId,received?snapshot[viewer]===true:true)}回复“${p.original}”。仅供参与者记忆，不能据此公开隐藏身份。`});
  }
  for(const c of state.conversations.filter(c=>c.characterId===characterId)) {
  const a=c.userAccountId||"user",b=c.recipientAccountId||characterId;
- for(const message of c.messages.filter(m=>m.role==='user'&&m.postSnapshot)){
- const reset=Math.max(state.accounts[a]?.identityResetAt?.[twitterOwner(b)]||0,state.accounts[b]?.identityResetAt?.[twitterOwner(a)]||0);if(message.createdAt<=reset)continue;const known=twitterRecognizes(state,a,b),read=c.messages.some(m=>m.role==='character'&&m.createdAt>=message.createdAt);
- entries.push({id:'twitter_share_'+message.id,sourceKeys:[`twitter:dm:${c.id}:${message.id}`],timestamp:new Date(message.createdAt).toISOString(),shared:known&&twitterRecognizes(state,b,a),content:`X私信${read?'已阅读':'收到但尚未确认阅读'}一条帖子分享，发送账号${label(a,known)}，作者@${message.postSnapshot!.handle}，内容标题/摘录：${(message.postSnapshot!.translated||message.postSnapshot!.original).slice(0,read?2200:120)}。${read?'可围绕实际分享交流':'不要假装已经看完，不强制回复'}。`});
- }
- for(const m of c.messages.filter(m=>m.role==="character")) {
- const index=c.messages.indexOf(m),prior=c.messages.slice(0,index).filter(t=>t.role==="user").at(-1);if(!prior)continue;
- const reset=Math.max(state.accounts[a]?.identityResetAt?.[twitterOwner(b)]||0,state.accounts[b]?.identityResetAt?.[twitterOwner(a)]||0);if(m.createdAt<=reset)continue;const snap=m.identitySnapshot || {[a]:!b.endsWith(":alt"),[b]:!a.endsWith(":alt")};entries.push({sourceKeys:[`twitter:dm:${c.id}:${m.id}`],id:`twitter_dm_${m.id}`,timestamp:new Date(m.createdAt).toISOString(),shared:snap[a]===true&&snap[b]===true,content:`X 私信互动：${label(a,snap[b]===true)}说“${(prior.postSnapshot?twitterSnapshotText(prior.postSnapshot):prior.original).slice(0,2200)}”，角色回复“${m.original.slice(0,260)}”。`});
+ for(const m of c.messages){
+ const reset=Math.max(state.accounts[a]?.identityResetAt?.[twitterOwner(b)]||0,state.accounts[b]?.identityResetAt?.[twitterOwner(a)]||0);
+ if(!Number.isFinite(m.createdAt)||m.createdAt<=reset)continue;
+ const snap=m.identitySnapshot||{[a]:!b.endsWith(":alt"),[b]:!a.endsWith(":alt")};
+ const isUser=m.role==="user";const sender=label(isUser?a:b,isUser?snap[b]===true:true);
+ const read=!m.postSnapshot||c.messages.some(n=>n.role==="character"&&n.createdAt>=m.createdAt);
+ const original=m.postSnapshot?(read?twitterSnapshotText(m.postSnapshot):`收到 @${m.postSnapshot.handle} 的帖子分享（尚未确认阅读）`):m.original;
+ const translated=read&&!m.postSnapshot?m.translated:undefined;
+ entries.push({sourceKeys:[`twitter:dm:${c.id}:${m.id}`],id:`twitter_dm_${m.id}`,timestamp:new Date(m.createdAt).toISOString(),shared:snap[a]===true&&snap[b]===true,dialogue:{sender,isUser,original,translated},memoryStream:`twitter:${c.id}`,memorySide:isUser?"user":"assistant",content:`X 私信：${sender}：${original}${translated?`（译：${translated}）`:""}`});
  }}
- return entries.filter(e=>!afterTimestamp||e.timestamp>afterTimestamp).sort((a,b)=>a.timestamp.localeCompare(b.timestamp)).slice(-80);
+
+ return entries.filter(e=>!afterTimestamp||e.timestamp>afterTimestamp).sort((a,b)=>a.timestamp.localeCompare(b.timestamp));
 }
 
 export function twitterAccountEnabled(state: TwitterState, id: string): boolean { return id === "user" || Boolean(state.accounts[id] || (state.characterProfiles[id] && state.characterProfiles[id].enabled !== false)); }

@@ -98,7 +98,7 @@ function flowIconsToPositions(icons: DesktopIconId[], occupied?: boolean[][]): I
 
 export function createDefaultDesktopIconLayout(widgets: WidgetInstance[] = []): DesktopIconLayout {
   // Only fresh/reset layouts are packed. Existing user positions are never rewritten here.
-  const icons = [...new Set<DesktopIconId>([...PAGE_1_DEFAULT, ...PAGE_2_DEFAULT, ...PAGE_3_DEFAULT, "worldline", "novel"])]
+  const icons = [...new Set<DesktopIconId>([...PAGE_1_DEFAULT, ...PAGE_2_DEFAULT, ...PAGE_3_DEFAULT, "worldline", "novel", "netflix"])]
     .filter(id => !DOCK_DEFAULT.includes(id as IconId));
   const layout = { page1: [], page2: [] } as DesktopIconLayout;
   let index = 0;
@@ -482,3 +482,22 @@ export function ensureNativeNovelIcon(
   }
   return { layout, changed: false };
 }
+
+export function ensureNativeNetflixIcon(
+  layout: DesktopIconLayout, widgets: WidgetInstance[] = [], dock: DesktopIconId[] = [], folders: DesktopFolderMap = {},
+): { layout: DesktopIconLayout; changed: boolean } {
+  const present = new Set<string>(dock);
+  for (const item of getDesktopIconLayoutItems(layout)) present.add(item.id);
+  for (const folder of Object.values(folders)) folder.icons.forEach(id => present.add(id));
+  if (present.has("netflix")) return { layout, changed: false };
+  const next = { ...layout } as DesktopIconLayout;
+  for (let page = 1; page <= 50; page++) {
+    const key = getDesktopPageKey(page); const icons = next[key] ?? []; const occupied = buildWidgetOccupancy(widgets, page);
+    for (const icon of icons) if (icon.row >= 1 && icon.row <= GRID_ROWS && icon.col >= 1 && icon.col <= GRID_COLS) occupied[icon.row - 1][icon.col - 1] = true;
+    const cells = Array.from({ length: GRID_ROWS * GRID_COLS }, (_, i) => [Math.floor(i / GRID_COLS) + 1, i % GRID_COLS + 1]);
+    const cell = cells.find(([row,col]) => !occupied[row-1]?.[col-1]); if (!cell) continue;
+    next[key] = [...icons, { id: "netflix", row: cell[0], col: cell[1] }]; return { layout: next, changed: true };
+  }
+  return { layout, changed: false };
+}
+

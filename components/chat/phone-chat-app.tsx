@@ -1,7 +1,7 @@
 "use client";
 import {reversePageIntent} from "@/lib/reverse-phone-state";
 import {useAppBack} from "@/lib/back-navigation";
-import { CHAT_APPEARANCE_OPEN, loadChatNightMode, saveChatNightMode } from "@/lib/chat-appearance";
+import { CHAT_APPEARANCE_OPEN, CHAT_APPEARANCE_UPDATED, loadChatNightMode, saveChatNightMode } from "@/lib/chat-appearance";
 import "@/styles/chat-night.css";
 
 import { memo, useState, useEffect, useRef } from "react";
@@ -48,6 +48,13 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     const [visitedSessions, setVisitedSessions] = useState<Map<string, ChatSession>>(new Map());
     const [dbReady, setDbReady] = useState(false);
     const [nightMode, setNightMode] = useState(loadChatNightMode);
+    useEffect(() => {
+        const sync = () => setNightMode(loadChatNightMode());
+        window.addEventListener(CHAT_APPEARANCE_UPDATED, sync);
+        sync();
+        return () => window.removeEventListener(CHAT_APPEARANCE_UPDATED, sync);
+    }, []);
+
     const [appearanceOpen, setAppearanceOpen] = useState(false);
     useEffect(() => {
         const open = () => setAppearanceOpen(true);
@@ -59,9 +66,6 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     const [hideTabBar, setHideTabBar] = useState(false);
     // A room is a full-screen overlay. When it closes, the message-list tabs must
     // not inherit a stale hide request from a previously mounted Moments/gallery page.
-    useEffect(() => {
-        if (!activeSession && !activeMascot && activeTab === "messages") setHideTabBar(false);
-    }, [activeSession, activeMascot, activeTab]);
 
     // Hydrate IndexedDB → in-memory caches on mount
     useEffect(() => {

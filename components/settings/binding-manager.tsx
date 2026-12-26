@@ -28,6 +28,12 @@ import { CUSTOM_APPS_UPDATED_EVENT, loadInstalledCustomApps } from "@/lib/custom
 import { toCustomAppIconId } from "@/lib/custom-app-types";
 import type { InstalledCustomApp } from "@/lib/custom-app-types";
 
+/** Map ContentAppId → IconId (only needed where they differ) */
+const APP_ICON_MAP: Partial<Record<ContentAppId, IconId>> = {
+    adventure: "mapmode",
+    twitter: "twitter",
+};
+const appIconId = (appId: ContentAppId): IconId => APP_ICON_MAP[appId] ?? appId as IconId;
 import type {
     BindingConfig,
     BindingSlot,
@@ -40,8 +46,8 @@ import type {
     WorldBookConfig,
     RegexConfig,
 } from "@/lib/settings-types";
-import { CONTENT_APP_LABELS } from "@/lib/settings-types";
-import { BINDING_ACCENTS } from "@/lib/ui-accent-colors";
+import { CONTENT_APP_IDS, CONTENT_APP_LABELS } from "@/lib/settings-types";
+import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 import {
     loadBindingConfig,
     saveBindingConfig,
@@ -92,6 +98,7 @@ const AUX_FIELD_VISUALS: Record<AuxBindingField, { icon: LucideIcon; color: stri
     qaApiConfigId: { icon: Wrench, color: BINDING_ACCENTS.api },
 };
 
+const APP_OVERRIDE_COLORS = CONTENT_APP_ACCENTS;
 const REGEX_BINDABLE_APP_IDS: ContentAppId[] = ["chat", "group_chat", "story"];
 
 const bindingAccentStyle = (color: string): CSSProperties => ({
@@ -173,7 +180,6 @@ export function BindingManager() {
     const getAppLabel = (appId: string): string => {
         const customApp = getCustomAppByBindingId(appId);
         if (customApp) return customApp.name;
-        if (appId === "checkphone_browser") return "反查手机浏览器";
         const icon = (Object.keys(ICONS) as IconId[]).find(key => (key === "mapmode" ? "adventure" : key) === appId);
         return icon ? ICONS[icon].label : (CONTENT_APP_LABELS[appId as ContentAppId] ?? appId);
     };
@@ -398,6 +404,7 @@ export function BindingManager() {
             mergeSlotInto(inherited, config.appDefaults?.[selectedAppId]);
         }
         if (!browserScope) mergeSlotInto(inherited, binding.defaults);
+        if (selectedAppId === "checkphone" && config.appDefaults?.checkphone?.worldBookIds?.length) inherited.worldBookIds = [...config.appDefaults.checkphone.worldBookIds];
         return inherited;
     };
 
@@ -458,6 +465,8 @@ export function BindingManager() {
     const currentSlot = getCurrentSlot();
     const inheritedSlot = getInheritedSlot();
     const inheritLabel = getInheritLabel();
+    // Bindings follow actual standalone desktop apps, not subpages (Moments/Group Chat).
+    // Keep the runtime keys used by each independent desktop app.
     const desktopBindingIds: Partial<Record<IconId, string>> = {
         mapmode: "adventure",
     };
@@ -469,7 +478,7 @@ export function BindingManager() {
                 const id = desktopBindingIds[iconId] ?? iconId;
                 return {
                     id,
-                    label: ICONS[iconId].label,
+                    label: iconId === "checkphone" ? "查手机（不含浏览器）" : ICONS[iconId].label,
                     iconId,
                     iconDataUrl: null as string | null,
                     color: ICONS[iconId].tone.startsWith("var(") ? "#74848a" : ICONS[iconId].tone,
@@ -478,7 +487,7 @@ export function BindingManager() {
         // The orange Browser inside Check Phone is an independent app binding, not the Chat/checkphone default.
         {
             id: "checkphone_browser",
-            label: "反查手机浏览器",
+            label: "查手机浏览器",
             iconId: "browser" as IconId,
             iconDataUrl: null as string | null,
             color: "#74848a",

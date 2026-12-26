@@ -6,6 +6,9 @@ import { recordErrorDiagnostic } from "./error-diagnostics";
 import type { ApiConfig } from "./settings-types";
 import { pushApiLog } from "./api-log-store";
 import { fetchExternalApi } from "./android-native-api";
+import { fetchWebApi } from "./web-api-transport";
+import { beginDebugTokenRound, finishDebugTokenRound, failDebugTokenRound, setDebugPromptSnapshot } from "./debug-store";
+
 
 const SIMPLE_ANTHROPIC_AUTO_MAX_TOKENS = 8192;
 
@@ -100,7 +103,7 @@ export function isNativeGoogleApi(config: ApiConfig): boolean {
 export async function simpleLLMCall(
     config: ApiConfig,
     messages: { role: string; content: string }[],
-    options?: { temperature?: number; max_tokens?: number; signal?: AbortSignal; label?: string; nativeTransport?: boolean },
+    options?: { temperature?: number; max_tokens?: number; signal?: AbortSignal; label?: string; appId?: string; operation?: string; nativeTransport?: boolean;  },
 ): Promise<{ content: string | null; error?: string; finishReason?: string; wasTruncated?: boolean }> {
     const baseUrl = determineBaseUrl(config);
     if (!baseUrl || !config.apiKey) {
@@ -112,9 +115,12 @@ export async function simpleLLMCall(
     const temperature = options?.temperature ?? 0.7;
     const max_tokens = options?.max_tokens;
 
+    let tokenId: string | undefined;
+    let tokenCompleted = false;
     try {
         let fetchUrl: string;
         let body: string;
+        let sentMessages = messages;
 
         if (isNativeAnthropicApi(config)) {
             // Anthropic Messages API
@@ -122,11 +128,12 @@ export async function simpleLLMCall(
             const anthropicMessages = messages
                 .filter(m => m.role !== "system")
                 .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.content }));
-            const systemMsg = messages.find(m => m.role === "system");
+            const systemMsg = messages.filter(m => m.role === "system").map(m=>m.content).join("\n\n");
+            sentMessages = systemMsg ? [{ role: "system", content: systemMsg }, ...anthropicMessages] : anthropicMessages;
             body = JSON.stringify({
                 model: config.defaultModel,
                 messages: anthropicMessages,
-                ...(systemMsg ? { system: systemMsg.content } : {}),
+                ...(systemMsg ? { system: systemMsg } : {}),
                 temperature,
                 // Anthropic requires max_tokens. Keep this helper aligned with
                 // the main chat engine instead of silently capping output low.
@@ -141,6 +148,7 @@ export async function simpleLLMCall(
                 role: m.role === "assistant" ? "model" : "user",
                 parts: [{ text: m.content }],
             }));
+            sentMessages = parts.map(message => ({ role: message.role, content: message.parts[0].text }));
             body = JSON.stringify({
                 contents: parts,
                 generationConfig: {
@@ -163,7 +171,12 @@ export async function simpleLLMCall(
         const bodyTokenEstimate = Math.ceil(bodySize / 3);
         console.log("[simpleLLMCall] Request:", { url: fetchUrl.slice(0, 80), bodySize, bodyTokenEstimate, model: config.defaultModel });
 
-        const transport = options?.nativeTransport ? fetchExternalApi : fetch;
+        if(typeof window!=="undefined"){
+            tokenId=globalThis.crypto?.randomUUID?.() ?? `simple-${Date.now()}-${Math.random()}`;
+            const snapshot={id:tokenId,timestamp:new Date().toISOString(),requestKind:"completion" as const,provider:config.provider,providerKind:isNativeAnthropicApi(config)?"anthropic":isNativeGoogleApi(config)?"gemini":"openai",model:config.defaultModel,appId:options?.appId||options?.label||"simple_llm",operation:options?.operation||options?.label,messages:sentMessages.map(m=>({role:m.role,content:m.content}))};
+            setDebugPromptSnapshot(snapshot);beginDebugTokenRound(snapshot);
+        }
+        const transport = options?.nativeTransport ? fetchExternalApi : fetchWebApi;
         const res = await transport(fetchUrl, { method: "POST", headers, body, signal: options?.signal });
 
         if (!res.ok) {
@@ -193,6 +206,8 @@ export async function simpleLLMCall(
 
         // Extract content — try multiple response formats for maximum compatibility
         const content = extractLLMContent(data, config.provider);
+        if (tokenId) finishDebugTokenRound(tokenId, extractUsage(data), content ?? undefined, !content);
+        tokenCompleted = true;
         const finishReason = extractFinishReason(data);
         const wasTruncated = isTruncationFinishReason(finishReason);
         pushApiLog({
@@ -227,9 +242,11 @@ export async function simpleLLMCall(
         recordErrorDiagnostic({operation:options?.label || "API 请求",error:message});
         if (options?.signal?.aborted) return { content: null, error: "请求已取消" };
         if (/failed to fetch|network request failed|load failed|networkerror/i.test(message)) {
-            return { content: null, error: "网络连接失败（Failed to fetch）：请检查记忆总结 API 的地址、网络连接及网页版跨域限制；这不是模型能力不足的直接证据。" };
+            return { content: null, error: "网络连接失败（Failed to fetch）：请检查当前 API 地址、网络连接和服务状态；网页版还需检查跨域限制（CORS）。" };
         }
         return { content: null, error: `请求失败: ${message}` };
+    } finally {
+        if (tokenId && !tokenCompleted) failDebugTokenRound(tokenId, options?.signal?.aborted);
     }
 }
 
@@ -237,7 +254,7 @@ export function extractUsage(data: Record<string, unknown>): { prompt_tokens?: n
     if (!data) return undefined;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const d = data as any;
-    const usage = d?.usage ?? d?.output?.usage ?? d?.candidates?.[0]?.usageMetadata;
+    const usage = d?.usage ?? d?.output?.usage ?? d?.usageMetadata ?? d?.candidates?.[0]?.usageMetadata;
     if (!usage) return undefined;
     return {
         prompt_tokens: usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount,
@@ -444,3 +461,4 @@ export function extractReasoningContent(data: Record<string, unknown>): string {
 
     return "";
 }
+

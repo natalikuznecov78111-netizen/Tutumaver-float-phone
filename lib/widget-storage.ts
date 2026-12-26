@@ -50,21 +50,25 @@ export function saveWidgets(widgets: WidgetInstance[]): void {
 }
 
 import type { DIYWidgetTemplate } from "./widget-types";
+import { BUILTIN_TUTU_WIDGETS } from "./builtin-tutu-widgets";
+
+const builtinIds = new Set(BUILTIN_TUTU_WIDGETS.map(t=>t.id));
+export function isBuiltinDIYTemplate(id: string): boolean { return builtinIds.has(id); }
 
 export function loadDIYTemplates(): DIYWidgetTemplate[] {
   try {
     const raw = kvGet(DIY_TEMPLATES_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed as DIYWidgetTemplate[];
+    const parsed = raw ? JSON.parse(raw) : [];
+    const custom = Array.isArray(parsed) ? (parsed as DIYWidgetTemplate[]).filter(t=>t && !isBuiltinDIYTemplate(t.id)) : [];
+    return [...BUILTIN_TUTU_WIDGETS, ...custom];
   } catch {
-    return [];
+    return [...BUILTIN_TUTU_WIDGETS];
   }
 }
 
 export function saveDIYTemplates(templates: DIYWidgetTemplate[]): void {
-  kvSet(DIY_TEMPLATES_KEY, JSON.stringify(templates));
+  // Built-ins are shipped with the app, not copied into user storage.
+  kvSet(DIY_TEMPLATES_KEY, JSON.stringify(templates.filter(t=>!isBuiltinDIYTemplate(t.id))));
 }
 
 function isValidWidget(w: unknown): w is WidgetInstance {

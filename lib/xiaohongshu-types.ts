@@ -145,6 +145,7 @@ export type XiaohongshuState = {
   notes: XiaohongshuNote[];
   feedHiddenNoteIds: string[];
   notifications: XiaohongshuNotification[];
+  hiddenDmThreads?: Record<string,string>;
   userInteractions: XiaohongshuUserInteractions;
   socialGraph: XiaohongshuSocialGraph;
   updatedAt: string;

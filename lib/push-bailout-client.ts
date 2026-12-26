@@ -9,8 +9,9 @@ import { bgSetInterval } from "./bg-timer";
 import { buildChatPromptMessages } from "./chat-engine";
 import { buildProviderRequest, toLlmRequestMessages, type LlmRequestPayload } from "./llm-provider-adapter";
 import { loadChatMessages, loadChatSessions, loadFollowUpSchedule, type ChatMessage, type ChatSession } from "./chat-storage";
-import { hasAccountPushSubscription, isWithinPushQuietHours, loadPushQuietHours, peekAccountPushSubscribed } from "./push-client";
-import { isPersonalPushCloudActive, pushJobsFetch } from "./personal-push-cloud";
+import { isWithinPushQuietHours, loadPushQuietHours } from "./push-client";
+import { loadPushCloudScheduled } from "./cloud-deploy-status";
+import { isPersonalPushCloudActive, personalPushFetch } from "./personal-push-cloud";
 import {
     getMenstrualPeriodCareEvent,
     hasMenstrualPeriodCareTriggered,
@@ -83,9 +84,15 @@ export type BailoutArmResult =
     | { ok: true }
     | { ok: false; reason: string };
 
+// 组装快照时即使连接状态变化，也不能回退到共享站点。
+async function pushJobsFetch(init: RequestInit): Promise<Response> {
+    if (!bailoutEnabled()) return new Response(null, { status: 409 });
+    return personalPushFetch("jobs", init);
+}
+
 function bailoutEnabled(): boolean {
     // 离线任务只写用户自己的个人云；单机自部署与账号站点使用同一链路。
-    return typeof window !== "undefined" && isPersonalPushCloudActive();
+    return typeof window !== "undefined" && isPersonalPushCloudActive() && loadPushCloudScheduled();
 }
 
 function resolveTimedWakeElapsedMinutes(schedule: TimedWakeSchedule, history: ChatMessage[]): number {
@@ -128,7 +135,6 @@ export async function armReplyBailout(params: {
     signal?: AbortSignal;
 }): Promise<ReplyBailoutHandle | null> {
     if (!bailoutEnabled()) return null;
-    if (!(await hasAccountPushSubscription())) return null;
     if (params.signal?.aborted) return null;
 
     const triggerKey = `reply:${params.sessionId}`;
@@ -257,7 +263,6 @@ export async function armFollowUpBailout(
 ): Promise<void> {
     if (!bailoutEnabled()) return;
     try {
-        if (!(await hasAccountPushSubscription())) return;
         if (isWithinPushQuietHours(fireAt + FOLLOWUP_BAILOUT_GRACE_MS)) return; // 安静时段不打扰
         const session = loadChatSessions().find(s => s.id === sessionId);
         if (!session || session.isGroup) return; // 第一期只覆盖单聊追问
@@ -347,7 +352,6 @@ async function postBailoutJob(input: {
 /** 撤销任意兜底预约（精确键）。 */
 export function cancelBailoutKey(triggerKey: string): void {
     if (!bailoutEnabled()) return;
-    if (peekAccountPushSubscribed() === false) return;
     void pushJobsFetch({
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -359,7 +363,6 @@ export function cancelBailoutKey(triggerKey: string): void {
  *  返回 Promise 以便调用方在重挂前先等撤销落地。 */
 export async function cancelBailoutPrefix(triggerPrefix: string, excludeKey?: string): Promise<void> {
     if (!bailoutEnabled()) return;
-    if (peekAccountPushSubscribed() === false) return;
     await pushJobsFetch({
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -381,9 +384,8 @@ function buildQuietWindowMeta(): { startMin: number; endMin: number; tzOffsetMin
 /** 冷场重连兜底：按「用户最后一条消息 + 间隔」预约服务端触发；
  *  服务端触发一次后会自动排下一发（连发上限内），用户回复后客户端重挂新周期。 */
 export async function armIdleReconnectBailout(rule: IdleReconnectRule): Promise<BailoutArmResult> {
-    if (!bailoutEnabled()) return { ok: false, reason: "当前环境不支持服务端离线预约" };
+    if (!bailoutEnabled()) return { ok: false, reason: "请先连接个人 Supabase 并开启云端离线消息" };
     try {
-        if (!(await hasAccountPushSubscription())) return { ok: false, reason: "当前账号没有可用的离线推送订阅" };
         const session = loadChatSessions().find(s => s.id === rule.sessionId);
         if (!session || session.isGroup || session.contactId !== rule.characterId) return { ok: false, reason: "找不到对应的单聊会话" };
         const history = loadChatMessages(session.id);
@@ -459,9 +461,8 @@ export async function armIdleReconnectBailout(rule: IdleReconnectRule): Promise<
 /** 定时唤醒（稍后主动联系）兜底：创建/刷新时把到点生成预约到服务端。
  *  "已过X分钟"的语境按预定触发时刻精确烤入。 */
 export async function armTimedWakeBailout(schedule: TimedWakeSchedule): Promise<BailoutArmResult> {
-    if (!bailoutEnabled()) return { ok: false, reason: "当前环境不支持服务端离线预约" };
+    if (!bailoutEnabled()) return { ok: false, reason: "请先连接个人 Supabase 并开启云端离线消息" };
     try {
-        if (!(await hasAccountPushSubscription())) return { ok: false, reason: "当前账号没有可用的离线推送订阅" };
         if (isWithinPushQuietHours(schedule.fireAt)) return { ok: false, reason: "触发时间落在推送安静时段内" };
         const session = loadChatSessions().find(s => s.id === schedule.sessionId);
         if (!session || session.isGroup || session.contactId !== schedule.characterId) return { ok: false, reason: "找不到对应的单聊会话" };
@@ -508,7 +509,6 @@ export async function armPeriodCareBailouts(): Promise<void> {
     try {
         const config = loadMenstrualConfig();
         if (!config.periodCareEnabled || config.periodCareCharacterIds.length === 0) return;
-        if (!(await hasAccountPushSubscription())) return;
 
         const records = loadMenstrualRecords();
         const now = new Date();
@@ -597,7 +597,6 @@ export function installScheduledBailoutRefresher(): void {
 /** 撤销追问兜底预约：带 count 只撤该轮的精确键，不带则撤该会话全部。 */
 export function cancelFollowUpBailout(sessionId: string, count?: number): void {
     if (!bailoutEnabled()) return;
-    if (peekAccountPushSubscribed() === false) return; // 账号没订阅→从没挂过单，别浪费请求
     void pushJobsFetch({
         method: "DELETE",
         headers: { "Content-Type": "application/json" },

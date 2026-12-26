@@ -1,3 +1,4 @@
+import { loadCharacters } from "./character-storage";
 import { flattenCompletionResult, generateChatCompletion } from "./chat-engine";
 import { dispatchChatMessageNotice } from "./chat-notification-events";
 import { createOrGetSession, loadChatMessages, pushChatMessage, updateMessageMediaData, type ChatMessage } from "./chat-storage";
@@ -8,6 +9,8 @@ import { createWeverseId, loadWeverseState, updateWeverseLive, type WeverseCommu
 export type WeverseLiveInvite = {
   liveId: string;
   title: string;
+  hostName?: string;
+  coverUrl?: string;
   artistId: string;
   userId: string;
   status: "pending" | "accepted" | "declined" | "expired" | "failed";
@@ -90,7 +93,7 @@ async function decideInCharacter(artistId: string, instruction: string) {
 }
 
 function inviteData(live: WeverseLive, artistId: string, userId: string): WeverseLiveInvite {
-  return { liveId: live.id, title: live.title, artistId, userId, status: "pending" };
+  return { liveId: live.id, title: live.title, hostName:loadCharacters().find(c=>c.id===live.hostCharacterIds[0])?.name || "WVS", coverUrl:live.coverUrl, artistId, userId, status: "pending" };
 }
 
 function markInvite(card: ChatMessage, status: WeverseLiveInvite["status"]) {

@@ -1,3 +1,4 @@
+import { currentOnlineInputIds } from "./online-input-integrity";
 import {takeFollowUpIntent} from "./follow-up-intent";
 import {getCharacterSleep} from "./character-routine";
 import {ensureIdleDue,deferIdleCheck} from "./idle-reconnect-storage";
@@ -259,6 +260,7 @@ async function requestBusyHoldReply(sessionId: string): Promise<void> {
         const history=wake?.briefAwake?[...latestMessages,{id:`night-wake-${Date.now()}`,sessionId:session.id,role:"system" as const,status:"sent" as const,createdAt:new Date().toISOString(),content:"你在睡眠中短暂醒来，只快速看一下待回复消息。按性格简短回应一两句，随后继续休息。"}]:latestMessages;
         const rounds = await generateBackgroundCompletionRounds(session, history, {
             appTags: session.isGroup ? undefined : ["chat", "text", "busy_resume"],
+            currentOnlineInputIds: currentOnlineInputIds(latestMessages, session.id),
         });
         const newestUser=(items:ChatMessage[])=>[...items].reverse().find(m=>m.role==="user")?.id;
         if(newestUser(loadChatMessages(sessionId))!==newestUser(latestMessages)){const current=loadBusyHoldPending(sessionId);if(current)saveBusyHoldPending({...current,dueAt:Date.now()+15000});return;}

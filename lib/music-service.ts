@@ -1,3 +1,6 @@
+import {openMusicEnabled,openMusicSearch,openMusicPlay,openMusicLyrics,openMusicRequest,openMusicSongs,openMusicProfile,openMusicLibrary,openMusicLibraryAll,type OpenMusicSong} from './openmusic-service';
+import {searchQQMusic,loadQQMusicConfig,qqPlayInfo,loadMusicSource,musicSource} from './qq-music-service';
+import {matchesMusic,musicArtistNames} from './music-matching';
 // lib/music-service.ts — Unified music search service (local + Netease Cloud Music API)
 
 import { loadAllTracks, type MusicTrack } from "./music-storage";
@@ -53,6 +56,7 @@ export function saveMusicApiConfig(config: MusicApiConfig): void {
 }
 
 export function isNeteaseConfigured(): boolean {
+    if(openMusicEnabled())return true;
     const cfg = loadMusicApiConfig();
     return !!cfg.baseUrl.trim();
 }
@@ -92,6 +96,8 @@ function withNeteaseParams(url: string): string {
 // ── Netease API Types ──
 
 export type NeteaseSearchResult = {
+    artistAliases?: string[];
+    titleAliases?: string[];
     id: number;
     name: string;
     artists: string;
@@ -172,6 +178,8 @@ function mapSongToSearchResult(s: any): NeteaseSearchResult {
     return {
         id: s.id,
         name: s.name || "",
+        titleAliases: [...(s.alia||[]),...(s.alias||[]),s.tns?.[0]].filter(x=>typeof x==="string"),
+        artistAliases: (s.ar||s.artists||[]).flatMap((a:any)=>[a.name,...(a.alias||[]),...(a.alia||[]),...(a.tns||[])]).filter((x:unknown)=>typeof x==="string"),
         artists: (s.ar || s.artists || []).map((a: any) => a.name).filter(Boolean).join("/"),
         album: s.al?.name || s.album?.name || "",
         duration: s.dt || s.duration || 0,
@@ -186,6 +194,12 @@ function secureHttpUrl(url: string | undefined): string | undefined;
 function secureHttpUrl(url: string | undefined): string | undefined {
     return typeof url === "string" ? url.replace(/^http:\/\//, "https://") : url;
 }
+
+function fromOpenMusicSong(s:OpenMusicSong):NeteaseSearchResult{return {id:Number(s.id),name:s.title,artists:s.artist,album:s.album,duration:s.duration*1000,coverUrl:s.cover};}
+
+async function openNeRows(type:string,id?:number,params:Record<string,string|number>={}){const r=await openMusicLibrary('netease',type,id,params);if(!Array.isArray(r.items))throw Error('OpenMusic 资料库格式不正确');return r.items as Record<string,any>[];}
+async function openNeSongs(type:string,id?:number,params:Record<string,string|number>={}){return openMusicSongs(await openNeRows(type,id,params),'netease',true).map(fromOpenMusicSong);}
+function openNePlaylist(p:Record<string,any>):NeteasePlaylist{return {id:Number(p.id),name:p.name||'',coverUrl:p.cover||'',trackCount:Number(p.trackCount)||0,creator:p.creator||'',playCount:Number(p.playCount)||0,subscribed:!!p.collected,specialType:p.specialType};}
 
 // ── API Calls ──
 
@@ -202,16 +216,20 @@ function resolveNeteaseRequestBase(baseUrl: string): string {
 }
 
 /** Search songs via Netease API */
-export async function searchNetease(query: string, limit = 20): Promise<NeteaseSearchResult[]> {
+export async function searchNetease(query: string, limit = 20, options?: {throwOnError?: boolean}): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled())return (await openMusicSearch('netease',query,limit)).filter(s=>Number.isSafeInteger(Number(s.id))).map(fromOpenMusicSong);
     const base = neteaseBase();
     if (!base) return [];
     try {
         const resp = await fetch(withNeteaseParams(`${base}/cloudsearch?keywords=${encodeURIComponent(query)}&limit=${limit}`));
+        if (!resp.ok) throw Error(`网易云搜索请求失败（HTTP ${resp.status}）`);
         const data = await resp.json();
+        if (data?.code && data.code !== 200) throw Error(data.message || `网易云搜索失败（${data.code}）`);
         const songs = data?.result?.songs;
         if (!Array.isArray(songs)) return [];
         return songs.map(mapSongToSearchResult);
     } catch (e) {
+        if (options?.throwOnError) throw e;
         console.warn("[MusicService] Netease search failed:", e);
         return [];
     }
@@ -227,6 +245,7 @@ export type NeteasePlayInfo = {
 
 /** Get playable URL for a Netease song, with a concrete failure reason. */
 export async function getNeteasePlayInfo(songId: number): Promise<NeteasePlayInfo> {
+    if(openMusicEnabled()){try{const info=await openMusicPlay('netease',songId);return {url:info.url,trial:info.preview,reason:info.preview?'当前播放试听片段':''};}catch(e){return {url:null,trial:false,reason:e instanceof Error?e.message:String(e)};}}
     const base = neteaseBase();
     if (!base) return { url: null, trial: false, reason: "音乐 API 未配置" };
     try {
@@ -267,20 +286,16 @@ export async function getNeteasePlayUrl(songId: number): Promise<string | null> 
 }
 
 /** Get lyrics for a Netease song */
-export async function getNeteaseLyrics(songId: number): Promise<string> {
-    const base = neteaseBase();
-    if (!base) return "";
-    try {
-        const resp = await fetch(withNeteaseParams(`${base}/lyric?id=${songId}`));
-        const data = await resp.json();
-        return data?.lrc?.lyric || "";
-    } catch {
-        return "";
-    }
+export async function getNeteaseLyricsInfo(songId:number):Promise<{lyrics:string;translatedLyrics:string}>{
+ if(openMusicEnabled())return openMusicLyrics('netease',songId).catch(()=>({lyrics:'',translatedLyrics:''}));
+ const base=neteaseBase();if(!base)return {lyrics:'',translatedLyrics:''};
+ try{const resp=await fetch(withNeteaseParams(`${base}/lyric?id=${songId}`));const data=await resp.json();return {lyrics:data?.lrc?.lyric||'',translatedLyrics:data?.tlyric?.lyric||''};}catch{return {lyrics:'',translatedLyrics:''};}
 }
+export async function getNeteaseLyrics(songId:number):Promise<string>{return (await getNeteaseLyricsInfo(songId)).lyrics;}
 
 /** Get song detail (cover, artist ids, etc.) */
 export async function getNeteaseSongDetail(songId: number): Promise<{ coverUrl?: string; name?: string; artists?: string; duration?: number; artistList?: { id: number; name: string }[]; album?: string } | null> {
+    if(openMusicEnabled()){try{const s=openMusicSongs(await openMusicRequest('netease','song',songId),'netease')[0];return s?{name:s.title,artists:s.artist,coverUrl:s.cover,duration:s.duration,album:s.album}:null;}catch{return null;}}
     const base = neteaseBase();
     if (!base) return null;
     try {
@@ -371,6 +386,7 @@ async function getLoginUid(): Promise<number | null> {
 
 /** Fetch user's playlists */
 export async function getUserPlaylists(): Promise<NeteasePlaylist[]> {
+    if(openMusicEnabled()){return (await openMusicLibraryAll('netease','playlists')).map(openNePlaylist);}
     const base = neteaseBase();
     if (!base) return [];
     const uid = await getLoginUid();
@@ -393,6 +409,7 @@ export async function getUserPlaylists(): Promise<NeteasePlaylist[]> {
 
 /** Fetch tracks in a playlist */
 export async function getPlaylistTracks(playlistId: number): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){try{return openMusicSongs(await openMusicRequest('netease','playlist',playlistId),'netease').map(fromOpenMusicSong);}catch{return [];}}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -403,6 +420,7 @@ export async function getPlaylistTracks(playlistId: number): Promise<NeteaseSear
 }
 
 export async function getDailyRecommendSongs(): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){return openNeSongs('daily').catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -414,6 +432,7 @@ export async function getDailyRecommendSongs(): Promise<NeteaseSearchResult[]> {
 }
 
 export async function getPersonalFm(): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){try{return openMusicSongs(await openMusicRequest('netease','fm'),'netease').map(fromOpenMusicSong);}catch{return [];}}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -425,6 +444,7 @@ export async function getPersonalFm(): Promise<NeteaseSearchResult[]> {
 }
 
 export async function getPersonalizedPlaylists(limit = 12): Promise<NeteasePlaylist[]> {
+    if(openMusicEnabled()){return openNeRows('recommend_playlists').then(r=>r.slice(0,limit).map(openNePlaylist)).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -442,6 +462,7 @@ export async function getPersonalizedPlaylists(limit = 12): Promise<NeteasePlayl
 }
 
 export async function getRecommendResource(): Promise<NeteasePlaylist[]> {
+    if(openMusicEnabled()){return openNeRows('recommend_playlists').then(r=>r.map(openNePlaylist)).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -459,6 +480,7 @@ export async function getRecommendResource(): Promise<NeteasePlaylist[]> {
 }
 
 export async function getHotSearchDetail(): Promise<NeteaseHotSearch[]> {
+    if(openMusicEnabled()){return openNeRows('hot').then(r=>r.map(x=>({keyword:String(x.keyword||''),score:x.score,content:x.content}))).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -474,6 +496,7 @@ export async function getHotSearchDetail(): Promise<NeteaseHotSearch[]> {
 }
 
 export async function getToplists(): Promise<NeteaseToplist[]> {
+    if(openMusicEnabled()){return openNeRows('charts').then(r=>r.map(x=>({...openNePlaylist(x),updateFrequency:x.updateFrequency,tracks:x.tracks}))).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -495,6 +518,7 @@ export async function getToplists(): Promise<NeteaseToplist[]> {
 }
 
 export async function getPlaylistDetail(playlistId: number): Promise<NeteasePlaylistDetail | null> {
+    if(openMusicEnabled()){return null;}
     const base = neteaseBase();
     if (!base) return null;
     try {
@@ -541,7 +565,8 @@ export async function getSongComments(songId: number, limit = 20): Promise<Netea
 }
 
 /** Paged comments (song or playlist): hot comments arrive on the first page only. */
-export async function getSongCommentPage(songId: number, offset = 0, limit = 20, resType: NeteaseCommentResType = 0): Promise<NeteaseCommentPage> {
+export async function getSongCommentPage(songId: number, offset = 0, limit = 20, resType: NeteaseCommentResType = 0, sort?:'hot'|'new'): Promise<NeteaseCommentPage> {
+    if(openMusicEnabled()){const r=await openMusicLibrary('netease','comments',songId,{offset,limit,...(sort?{sort}:{}),resourceType:resType===2?'playlist':'song'});if(!Array.isArray(r.items))throw Error('网易云评论返回格式不正确');const map=(rows:any)=>Array.isArray(rows)?rows.map(x=>({id:Number(x.id),userName:x.nickname||'网易云用户',avatarUrl:x.avatarUrl,content:x.content||'',likedCount:Number(x.likedCount)||0,time:Number(x.time)||0,replyCount:0})):[];return {hotComments:sort?[]:map(r.hotComments),comments:map(r.items),total:Number(r.total)||0,hasMore:!!r.more};}
     const base = neteaseBase();
     const empty: NeteaseCommentPage = { hotComments: [], comments: [], total: 0, hasMore: false };
     if (!base) return empty;
@@ -561,6 +586,7 @@ export async function getSongCommentPage(songId: number, offset = 0, limit = 20,
 
 /** Floor replies of a comment */
 export async function getFloorComments(songId: number, parentCommentId: number, limit = 20, resType: NeteaseCommentResType = 0): Promise<NeteaseComment[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -573,6 +599,7 @@ export async function getFloorComments(songId: number, parentCommentId: number, 
 
 /** Post a comment on a song or playlist (requires Netease login cookie) */
 export async function postSongComment(songId: number, content: string, resType: NeteaseCommentResType = 0): Promise<{ ok: boolean; message: string }> {
+    if(openMusicEnabled()){return {ok:false,message:'当前音乐服务仅支持阅读评论'};}
     const base = neteaseBase();
     if (!base) return { ok: false, message: "API 未配置" };
     if (!loadNeteaseCookie()) return { ok: false, message: "发送评论需要先登录网易云账号" };
@@ -588,6 +615,7 @@ export async function postSongComment(songId: number, content: string, resType: 
 
 /** Subscribe / unsubscribe a playlist (requires Netease login cookie) */
 export async function subscribePlaylist(playlistId: number, subscribe: boolean): Promise<{ ok: boolean; message: string }> {
+    if(openMusicEnabled()){return {ok:false,message:'当前音乐服务不支持修改收藏'};}
     const base = neteaseBase();
     if (!base) return { ok: false, message: "API 未配置" };
     if (!loadNeteaseCookie()) return { ok: false, message: "收藏歌单需要先登录网易云账号" };
@@ -605,6 +633,7 @@ export async function subscribePlaylist(playlistId: number, subscribe: boolean):
 // ── Artist ──
 
 export async function getArtistDetail(artistId: number): Promise<NeteaseArtist | null> {
+    if(openMusicEnabled()){return null;}
     const base = neteaseBase();
     if (!base) return null;
     try {
@@ -627,6 +656,7 @@ export async function getArtistDetail(artistId: number): Promise<NeteaseArtist |
 }
 
 export async function getArtistTopSongs(artistId: number): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){try{return openMusicSongs(await openMusicRequest('netease','artist',artistId),'netease').map(fromOpenMusicSong);}catch{return [];}}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -638,6 +668,7 @@ export async function getArtistTopSongs(artistId: number): Promise<NeteaseSearch
 }
 
 export async function getArtistAlbums(artistId: number, limit = 20): Promise<NeteaseAlbum[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -655,6 +686,7 @@ export async function getArtistAlbums(artistId: number, limit = 20): Promise<Net
 // ── User detail (level / listen count) ──
 
 export async function getUserDetail(): Promise<NeteaseUserDetail | null> {
+    if(openMusicEnabled()){try{const p=await openMusicProfile('netease');return {nickname:p.nickname||'',avatarUrl:p.avatarUrl};}catch{return null;}}
     const base = neteaseBase();
     if (!base) return null;
     const uid = await getLoginUid();
@@ -686,6 +718,7 @@ export type NeteasePlayRecord = { song: NeteaseSearchResult; playCount: number }
 
 /** Listening record with per-song play counts (type 1 = this week, 0 = all time) */
 export async function getUserRecordWithCounts(type: 0 | 1 = 1): Promise<NeteasePlayRecord[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     const uid = await getLoginUid();
@@ -739,6 +772,7 @@ export function getTrackPlaylistId(trackId: number): number | null {
 
 /** Add tracks to a Netease playlist */
 export async function addTracksToPlaylist(playlistId: number, trackIds: number[]): Promise<{ ok: boolean; message: string }> {
+    if(openMusicEnabled()){return {ok:false,message:'当前音乐服务不支持修改歌单'};}
     const base = neteaseBase();
     if (!base) return { ok: false, message: "API 未配置" };
     try {
@@ -758,6 +792,7 @@ export async function addTracksToPlaylist(playlistId: number, trackIds: number[]
 
 /** Remove tracks from a Netease playlist */
 export async function removeTracksFromPlaylist(playlistId: number, trackIds: number[]): Promise<{ ok: boolean; message: string }> {
+    if(openMusicEnabled()){return {ok:false,message:'当前音乐服务不支持修改歌单'};}
     const base = neteaseBase();
     if (!base) return { ok: false, message: "API 未配置" };
     try {
@@ -792,7 +827,8 @@ export async function testNeteaseConnection(baseUrl: string): Promise<{ ok: bool
 // ── Unified Search ──
 
 export type UnifiedSearchResult = {
-    source: "local" | "netease";
+    source: "local" | "netease" | "qq";
+    qqTrack?: MusicTrack;
     localTrack?: MusicTrack;
     neteaseResult?: NeteaseSearchResult;
     title: string;
@@ -800,73 +836,84 @@ export type UnifiedSearchResult = {
 };
 
 /** Search local library first, then Netease */
-export async function unifiedSearch(query: string): Promise<UnifiedSearchResult[]> {
+export async function unifiedSearch(query: string, source=loadMusicSource()): Promise<UnifiedSearchResult[]> {
     const results: UnifiedSearchResult[] = [];
     const q = query.toLowerCase();
-
-    // 1. Local search
+    if (source === 'netease' && isNeteaseConfigured()) {
+        try {
+            for (const s of await searchNetease(query, 15)) results.push({source:'netease',neteaseResult:s,title:s.name,artist:s.artists});
+        } catch { /* no automatic platform fallback */ }
+    }
+    if (source === 'qq' && (openMusicEnabled()||loadQQMusicConfig().baseUrl)) {
+        try {
+            for (const track of await searchQQMusic(query)) results.push({source:'qq',qqTrack:track,title:track.title,artist:track.artist});
+        } catch { /* no automatic platform fallback */ }
+    }
+    // Local files are independent; do not search a cached track from the other online platform.
     try {
-        const tracks = await loadAllTracks();
-        for (const t of tracks) {
-            if (t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)) {
-                results.push({ source: "local", localTrack: t, title: t.title, artist: t.artist });
-            }
+        for (const t of await loadAllTracks()) {
+            if (musicSource(t) !== 'local') continue;
+            if (t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q) || (t.title+' '+t.artist).toLowerCase().includes(q)) results.push({source:'local',localTrack:t,title:t.title,artist:t.artist});
         }
     } catch { /* ignore */ }
-
-    // 2. Netease search (if configured)
-    if (isNeteaseConfigured()) {
-        try {
-            const online = await searchNetease(query, 15);
-            for (const s of online) {
-                results.push({ source: "netease", neteaseResult: s, title: s.name, artist: s.artists });
-            }
-        } catch { /* ignore */ }
-    }
-
     return results;
 }
-
-/** Search for a specific song (by title-artist) and return the best match */
-export async function findBestMatch(title: string, artist?: string): Promise<UnifiedSearchResult | null> {
-    const query = artist ? `${title} ${artist}` : title;
-    const results = await unifiedSearch(query);
-    if (results.length === 0) return null;
-
-    // Prefer local exact match
-    const titleLower = title.toLowerCase();
-    const localExact = results.find(r => r.source === "local" && r.title.toLowerCase() === titleLower);
-    if (localExact) return localExact;
-
-    // Return first result (local results come first)
-    return results[0];
+function acceptedMusic(r:UnifiedSearchResult,title:string,artist?:string) {
+    return matchesMusic(r.title,r.artist,title,artist,r.neteaseResult?.titleAliases,r.neteaseResult?.artistAliases||r.qqTrack?.artistAliases||r.localTrack?.artistAliases);
 }
-
-/**
- * Find best PLAYABLE match — tries each result until one has a valid play URL.
- * Falls back to findBestMatch if all fail.
- */
-export async function findPlayableMatch(title: string, _artist?: string): Promise<{ result: UnifiedSearchResult; playUrl?: string } | null> {
-    const results = await unifiedSearch(title);
-    if (results.length === 0) return null;
-
-    // Local tracks are always playable
-    const titleLower = title.toLowerCase();
-    const localExact = results.find(r => r.source === "local" && r.title.toLowerCase() === titleLower);
-    if (localExact) return { result: localExact };
-    const localAny = results.find(r => r.source === "local");
-    if (localAny) return { result: localAny };
-
-    // Try netease results one by one until we find a playable URL
-    const neteaseResults = results.filter(r => r.source === "netease" && r.neteaseResult);
-    for (const r of neteaseResults.slice(0, 5)) {
-        const url = await getNeteasePlayUrl(r.neteaseResult!.id);
-        if (url) return { result: r, playUrl: url };
+async function matchingSongs(title:string,artist?:string,source=loadMusicSource(),preferred=loadMusicSource()) {
+    const results:UnifiedSearchResult[]=[];
+    const keys=new Set<string>();
+    const append=(rows:UnifiedSearchResult[])=>{for(const r of rows){const key=r.source+':'+(r.qqTrack?.id||r.neteaseResult?.id||r.localTrack?.id);if(!keys.has(key)){keys.add(key);results.push(r);}}};
+    append(await unifiedSearch([title,artist].filter(Boolean).join(' '),source));
+    if(artist&&!results.some(r=>r.source===source&&acceptedMusic(r,title,artist))){
+        const aliases=[...musicArtistNames(artist)].filter(x=>x!==artist.toLowerCase()).slice(0,2);
+        for(const alias of aliases){append(await unifiedSearch(title+' '+alias,source));if(results.some(r=>r.source===source&&acceptedMusic(r,title,artist)))break;}
+        if(!results.some(r=>r.source===source&&acceptedMusic(r,title,artist)))append(await unifiedSearch(title,source));
     }
-
-    return null;
+    if(loadMusicSource()!==preferred)return [];
+    return results.filter(r=>acceptedMusic(r,title,artist)).sort((a,b)=>Number(b.source===source)-Number(a.source===source));
 }
-
+export async function findBestMatch(title:string,artist?:string):Promise<UnifiedSearchResult|null>{
+    const source=loadMusicSource();
+    const first=(await matchingSongs(title,artist,source,source))[0];
+    if(first||loadMusicSource()!==source)return first||null;
+    return (await matchingSongs(title,artist,source==='qq'?'netease':'qq',source))[0]||null;
+}
+export type PlayableMusicMatch={result:UnifiedSearchResult;playUrl?:string;preview?:boolean};
+export async function findPlayableMatch(title:string,artist?:string,options?:{excludeId?:string;onlyFull?:boolean}):Promise<PlayableMusicMatch|null>{
+    const preferred=loadMusicSource(),alternate=preferred==='qq'?'netease':'qq';
+    let preview:PlayableMusicMatch|null=null;
+    const tested=new Set<string>();
+    for(const source of [preferred,alternate] as const){
+        if(loadMusicSource()!==preferred)return null;
+        if(source==='qq'&&!openMusicEnabled()&&!loadQQMusicConfig().baseUrl)continue;
+        if(source==='netease'&&!isNeteaseConfigured())continue;
+        for(const result of (await matchingSongs(title,artist,source,preferred)).slice(0,5)){
+            if(loadMusicSource()!==preferred)return null;
+            const key=result.source+':'+(result.qqTrack?.id||result.neteaseResult?.id||result.localTrack?.id);
+            if(tested.has(key))continue;tested.add(key);
+            if(options?.excludeId===(result.qqTrack?.id||result.localTrack?.id||(result.neteaseResult?'netease_'+result.neteaseResult.id:undefined)))continue;
+            if(result.localTrack)return {result};
+            try{
+                const info=result.neteaseResult?await getNeteasePlayInfo(result.neteaseResult.id):result.qqTrack?await qqPlayInfo(result.qqTrack.platformId||result.qqTrack.id.slice(3),result.qqTrack):null;
+                if(loadMusicSource()!==preferred)return null;
+                if(!info?.url)continue;
+                const trial='trial' in info?info.trial:info.preview;
+                const found={result,playUrl:info.url,preview:trial};
+                if(!trial)return found;
+                if(!options?.onlyFull&&!preview)preview=found;
+            }catch{/* next exact match or alternate platform */}
+        }
+    }
+    // Local library remains usable even when neither service is configured.
+    if(!tested.size&&loadMusicSource()===preferred){
+        const rows=await matchingSongs(title,artist,preferred,preferred);
+        const local=rows.find(r=>r.localTrack&&r.localTrack.id!==options?.excludeId);
+        if(local)return {result:local};
+    }
+    return loadMusicSource()===preferred?preview:null;
+}
 
 // ── 「我的」页真数据接口（全部优雅降级：接口缺失/未登录返回空） ──
 
@@ -881,6 +928,7 @@ export type NeteaseDjRadio = {
 
 /** 订阅的播客电台 /dj/sublist */
 export async function getDjSublist(): Promise<NeteaseDjRadio[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -909,6 +957,7 @@ export type NeteaseDjProgram = {
 
 /** 电台节目列表 /dj/program（节目经 mainSong 走普通歌曲播放链路） */
 export async function getDjPrograms(radioId: number, limit = 50): Promise<NeteaseDjProgram[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -936,6 +985,7 @@ export type NeteaseAlbumSub = {
 
 /** 收藏的专辑 /album/sublist */
 export async function getAlbumSublist(): Promise<NeteaseAlbumSub[]> {
+    if(openMusicEnabled()){return openMusicLibraryAll('netease','albums').then(r=>r.map(x=>({id:Number(x.id),name:x.name,picUrl:x.cover,artist:x.artist,size:x.trackCount}))).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -953,6 +1003,7 @@ export async function getAlbumSublist(): Promise<NeteaseAlbumSub[]> {
 
 /** 专辑曲目 /album */
 export async function getAlbumTracks(albumId: number): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){return openNeSongs('album_detail',albumId).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -972,6 +1023,7 @@ export type NeteaseUserEvent = {
 
 /** 用户动态（笔记）/user/event —— json 字段是字符串化的载荷 */
 export async function getUserEvents(limit = 30): Promise<NeteaseUserEvent[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     const uid = await getLoginUid();
@@ -996,6 +1048,7 @@ export async function getUserEvents(limit = 30): Promise<NeteaseUserEvent[]> {
 
 /** 真·最近播放（跨设备）/record/recent/song */
 export async function getRecentSongs(limit = 100): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){return openNeSongs('recent',undefined,{limit:Math.min(100,limit)}).catch(()=>[]);}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -1007,6 +1060,7 @@ export async function getRecentSongs(limit = 100): Promise<NeteaseSearchResult[]
 
 /** 心动模式 /playmode/intelligence/list —— 以喜欢列表为底、种子歌曲展开的智能队列 */
 export async function getIntelligenceList(seedSongId: number, likePlaylistId: number): Promise<NeteaseSearchResult[]> {
+    if(openMusicEnabled()){return [];}
     const base = neteaseBase();
     if (!base) return [];
     try {
@@ -1015,3 +1069,4 @@ export async function getIntelligenceList(seedSongId: number, likePlaylistId: nu
         return (data?.data || []).map((item: any) => mapSongToSearchResult(item.songInfo || {})).filter((s: NeteaseSearchResult) => s.id);
     } catch { return []; }
 }
+

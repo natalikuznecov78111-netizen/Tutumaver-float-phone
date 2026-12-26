@@ -1,3 +1,4 @@
+import {splitMemoryEntry} from "./memory-entry-parts";
 import { memoryDateLabel, memoryDateValue } from "./memory-event-meta";
 // lib/memory-service.ts
 // High-level memory orchestration: retrieve long-term memories for prompt injection.
@@ -22,7 +23,7 @@ export async function retrieveMemoriesForPrompt(
     config: MemoryConfig,
     options?: { beforeTimestamp?: string },
 ): Promise<MemoryEntry[]> {
-    const longTermEntries = (await loadMemoryEntriesByType(characterId, "long_term")).filter(e => memoryAvailableAt(e, options?.beforeTimestamp));
+    const longTermEntries = (await loadMemoryEntriesByType(characterId, "long_term")).flatMap(splitMemoryEntry).filter(e => memoryAvailableAt(e, options?.beforeTimestamp));
     if (longTermEntries.length === 0 || !currentContext.trim()) return [];
 
     const budget = config.longTermTokenBudget;
@@ -55,7 +56,7 @@ export async function retrieveMemoriesForPrompt(
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
     const model = embeddingApiConfig ? resolveEmbeddingModel(embeddingApiConfig) : null;
     let query: number[] | null = null;
-    if (embeddingApiConfig && model) {
+    if (embeddingApiConfig && model && longTermEntries.some(e=>e.embedding?.length&&(!e.metadata?.embeddingModel||e.metadata.embeddingModel===model))) {
         try { query = await generateEmbedding(currentContext.includes("本轮用户问题：") ? currentContext.split("近期背景：")[0] : currentContext, embeddingApiConfig); } catch { /* literal fallback */ }
     }
     const scored = longTermEntries.map(entry => {
@@ -72,7 +73,7 @@ export async function retrieveCoreMemoriesForPrompt(
     config: MemoryConfig,
     options?: { beforeTimestamp?: string },
 ): Promise<MemoryEntry[]> {
-    const coreEntries = (await loadMemoryEntriesByType(characterId, "core")).filter(e => memoryAvailableAt(e, options?.beforeTimestamp));
+    const coreEntries = (await loadMemoryEntriesByType(characterId, "core")).flatMap(splitMemoryEntry).filter(e => memoryAvailableAt(e, options?.beforeTimestamp));
     if (coreEntries.length === 0) return [];
 
     const sorted = [...coreEntries].sort((a, b) => {

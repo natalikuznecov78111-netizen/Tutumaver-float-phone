@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),ts=require('typescript');
-const root=path.join(__dirname,'..'),cache={};
-function load(file,stubs={}){const code=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const m={exports:{}};new Function('require','module','exports',code)(name=>{if(name in stubs)return stubs[name];throw Error('Unexpected dependency '+name)},m,m.exports);return m.exports;}
+const root=path.join(__dirname,'..'),cache={};const historyMath=Object.create(Math);historyMath.random=()=>0;
+function load(file,stubs={}){const code=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;const m={exports:{}};new Function('require','module','exports','Math',code)(name=>{if(name in stubs)return stubs[name];throw Error('Unexpected dependency '+name)},m,m.exports,historyMath);return m.exports;}
 const policy=load('lib/icity-history-policy.ts');
 let seed=7;const random=()=>((seed=(seed*1664525+1013904223)>>>0)/2**32);
 let sawNoPrivate=false,sawPrivate=false,compositions=new Set();

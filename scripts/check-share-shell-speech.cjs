@@ -16,7 +16,7 @@ async function checkSpeech() {
         play() { return rejection ? Promise.reject(new DOMException('denied', 'NotAllowedError')) : Promise.resolve(); }
     }
     const mocks = {
-        './android-tts': {}, './chat-storage': { loadChatAppSettings: () => ({}) },
+        './keep-alive': {setKeepAliveCallActive() {}}, './android-tts': {}, './chat-storage': { loadChatAppSettings: () => ({}) },
         './settings-storage': {},
     };
     const speech = moduleAt('lib/tts-service.ts', mocks, {
@@ -117,9 +117,10 @@ async function checkChatPlayback() {
     const states = [], refs = [], events = [], audioInstances = [];
     const context = {
         exports: {}, require, console, Error,
+        _voiceSynthInFlight: new Map(), loadChatMessages:()=>[msg],
         useState: initial => {
             const index = stateIndex++;
-            if (!(index in states)) states[index] = initial;
+            if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial;
             return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value; }];
         },
         useRef: initial => refs[refIndex++] ||= { current: initial }, useEffect() {},
@@ -135,12 +136,12 @@ async function checkChatPlayback() {
         },
     };
     vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText, context);
-    let msg = { id: 'm1', role: 'assistant', mediaData: { label: 'hello' } };
+    let msg = { id: 'm1', sessionId:'s1', role: 'assistant', mediaData: { label: 'hello' } };
     const render = () => { stateIndex = 0; refIndex = 0; return context.exports.Bubble({ msg, characterId: 'c1', onUpdate: next => { msg = next; } }); };
     render().props.onClick();
     assert.equal(events.join(','), 'prime,synthesize');
     const primed = refs[0].current;
-    finishSynthesis('data:audio/mpeg;base64,test');
+    msg={...msg,mediaUrl:'data:audio/mpeg;base64,test',mediaData:{...msg.mediaData,synthesizedFromText:'hello'}};finishSynthesis(msg.mediaUrl);
     await tick();
     assert.equal(audioInstances.length, 1, 'the same element must be reused after synthesis');
     assert.equal(primed.src, msg.mediaUrl);

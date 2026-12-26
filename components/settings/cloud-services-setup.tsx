@@ -18,7 +18,7 @@ import {
 import { testCloudBackupConnection } from "@/lib/cloud-backup/storage-client";
 import { connectPersonalPushCloud, deployPersonalPushCloud, isPersonalPushCloudActive } from "@/lib/personal-push-cloud";
 import { ensurePersonalPushSubscription, getOfflinePushState, markAccountPushSubscribed } from "@/lib/push-client";
-import { savePushCloudScheduled } from "@/lib/cloud-deploy-status";
+import { loadPushCloudScheduled } from "@/lib/cloud-deploy-status";
 import { Input, Select } from "@/components/ui/form";
 
 const SUPABASE_TOKENS_URL = "https://supabase.com/dashboard/account/tokens";
@@ -289,22 +289,22 @@ export function CloudServicesSetup({ onConfigChanged }: { onConfigChanged?: () =
             if (scopePush) {
                 setProgress("部署离线推送…");
                 const pushWasEnabled = await getOfflinePushState() === "on";
-                await deployPersonalPushCloud(token);
+                const cloud = await deployPersonalPushCloud(token);
+                if (cloud.healthStatus !== "ready") throw new Error(cloud.healthError || "已部署，等待云函数就绪后请重新连接。");
                 if (pushWasEnabled) {
                     const subscription = await ensurePersonalPushSubscription();
                     if (!subscription.ok) {
-                        throw new Error(`离线推送已部署，但本设备订阅迁移失败：${subscription.error || "未知错误"}。请到推送设置里重新开启离线推送。`);
+                        done.push("本设备通知需重新开启");
                     }
                 } else {
                     markAccountPushSubscribed(false);
                 }
-                savePushCloudScheduled(true);
-                done.push("离线推送");
+                done.push(loadPushCloudScheduled() ? "云端离线消息已开启" : "离线服务已部署，请到聊天设置 → 离线推送与定时消息开启「云端离线消息」");
             }
 
             setToken("");
             setDialogOpen(false);
-            setResultDialog({ title: "部署完成", text: `${done.join("、")} 已就绪` });
+            setResultDialog({ title: "部署完成", text: done.join("\n") });
         } catch (err) {
             setDialogOpen(false);
             setResultDialog({ title: "部署失败", text: err instanceof Error ? err.message : String(err) });
@@ -346,6 +346,8 @@ export function CloudServicesSetup({ onConfigChanged }: { onConfigChanged?: () =
             try {
                 const push = await connectPersonalPushCloud();
                 if (push.status === "connected") {
+                    void import("@/lib/push-outbox-client").then(m => m.consumeServerOutbox({ force: true })).catch(() => undefined);
+                    if (loadPushCloudScheduled()) void import("@/lib/push-bailout-client").then(m => m.refreshScheduledBailouts()).catch(() => undefined);
                     const pushWasEnabled = await getOfflinePushState() === "on";
                     if (pushWasEnabled) {
                         const subscription = await ensurePersonalPushSubscription();
@@ -358,6 +360,7 @@ export function CloudServicesSetup({ onConfigChanged }: { onConfigChanged?: () =
                         markAccountPushSubscribed(false);
                         lines.push("离线推送：已连接 ✓（本设备推送未开启，需要时到推送设置里打开）");
                     }
+                    if (!push.note) lines.push(loadPushCloudScheduled() ? "云端离线消息已开启" : "云端离线消息已关闭，可在聊天设置开启");
                     if (push.note) lines.push(`　注意：${push.note}`);
                 } else {
                     lines.push(`离线推送：未检测到部署${push.error ? `（${push.error}）` : ""}，如需使用请走上方部署流程`);
@@ -417,6 +420,11 @@ export function CloudServicesSetup({ onConfigChanged }: { onConfigChanged?: () =
 
     return (
         <div className="flex flex-col gap-4">
+            {typeof window !== "undefined" && (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.() ? (
+                <p className="menu-group-desc text-center">
+                    APK 可直接连接已部署的个人 Supabase。首次部署或升级请在自己的网页版完成，再在下方连接同一项目。连接后可独立收取离线消息。
+                </p>
+            ) : <>
             {/* 中央主按钮：直达令牌页 */}
             <div className="flex flex-col items-center justify-center gap-2 pt-1">
                 <button
@@ -454,6 +462,7 @@ export function CloudServicesSetup({ onConfigChanged }: { onConfigChanged?: () =
                 </button>
             </div>
 
+            </>}
             {/* 换设备重连：云端服务还活着，只是本机丢了连接标记——不需要重新部署 */}
             <button
                 type="button"

@@ -45,7 +45,7 @@ export type PhotoRecord = {
   /** 哪些角色可以把这张照片当作自己的照片库素材使用。 */
   linkedCharacterIds: string[];
 
-  /** 真正的角色×角色共享关系。user 不参与 shared pair。 */
+  /** 显式共享关系，支持角色×角色及 User×角色。 */
   sharedPairIds: string[];
 
   /** Photo Resolver 是否允许自动选中这张图。 */
@@ -68,6 +68,7 @@ export type PhotoRecord = {
 
   origin?: "upload" | "generated";
   generatedByCharacterId?: string;
+  generatedByUser?: boolean;
   generationPrompt?: string;
   sourceAppId?: string;
   sourceAccountId?: string;

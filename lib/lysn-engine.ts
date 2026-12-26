@@ -58,6 +58,7 @@ export async function generateLysn(characterId: string, history: LysnMessage[], 
   const calendar=lysnCalendarContext(characterId);
   if((mode==="new"||mode==="reply")&&(!loadLysn().subscribedIds.includes(characterId)||!calendar.canSend))return [];
   const prompt = assemblePromptPayload({ ...cognition, character, history: [], preset, worldBooks, regexes,
+    
     appId: "lysn", appTags: ["lysn", "bubble"], scheduleSummary: (mode==="new"||mode==="reply")?calendar.summary:undefined, timeContext: buildCharacterTimeContext(character.timeZone) });
   const timeline = history.slice(-18).map(m => `${m.sender === "fan" ? "匿名粉丝" : m.sender === "artist" ? m.opener ? "频道开场白" : "艺人" : "系统"}: ${m.original}`).join("\n");
   const photoRequest = mode === "reply" && /(?:照片|自拍|图片|发图|张图|几张|多张|photo|picture|pics|사진|셀카)/i.test(fanMessage || "");
@@ -100,7 +101,7 @@ export async function generateLysn(characterId: string, history: LysnMessage[], 
   ].filter(Boolean).join("\n") };
   const messages: LLMMessage[] = [...prompt, instruction, { role: "user", content: mode === "opening" ? configuredOpener ? "按用户设定内容，生成角色语言原文和简体中文译文的开场白。" : "生成一次性频道开场白。" : mode === "birthday" ? "今天生日，发送一条生日祝福。" : mode === "reply" ? "判断艺人此刻是否想在面向许多粉丝的频道发消息；如果想发，请优先按自己正在经历、想聊的事展开，不必回应任何一条最新来信。即便紧接着粉丝发送，也不意味着你读到了那句话。" : "判断艺人现在是否想公开发新消息。" }];
   const requestMeta = { characterName: `Lysn:${character.name}`, userName: "订阅粉丝" };
-  const requestOptions = { appId: "lysn", translationCharacterId: characterId, appTags: ["lysn", "bubble"], skipOutputRegex: true, skipWorldline: Boolean(historicalDate)||mode==="birthday" };
+  const requestOptions = { operation:({opening:"订阅开场白",birthday:"生日祝福",reply:"收到粉丝消息后",new:"频道新消息"} as Record<string,string>)[mode]||mode, appId: "lysn", translationCharacterId: characterId, appTags: ["lysn", "bubble"], skipOutputRegex: true, skipWorldline: Boolean(historicalDate)||mode==="birthday" };
   let raw = await sendLLMRequest(api, preset, messages, regexes, requestMeta, requestOptions);
   let data = parseJson(raw);
   const initialRows = Array.isArray(data.messages) ? data.messages as Record<string, unknown>[] : [];
@@ -153,3 +154,4 @@ export async function generateLysn(characterId: string, history: LysnMessage[], 
   }
   return rows;
 }
+

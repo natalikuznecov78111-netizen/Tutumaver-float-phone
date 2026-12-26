@@ -377,6 +377,7 @@ export function loadXiaohongshuState(): XiaohongshuState {
       notes,
       feedHiddenNoteIds: normalizeIdList(parsed.feedHiddenNoteIds ?? parsed.feed_hidden_note_ids),
       notifications,
+      hiddenDmThreads: parsed.hiddenDmThreads && typeof parsed.hiddenDmThreads === "object" && !Array.isArray(parsed.hiddenDmThreads) ? parsed.hiddenDmThreads as Record<string,string> : {},
       userInteractions,
       socialGraph: normalizeXiaohongshuSocialGraph(parsed.socialGraph ?? parsed.social_graph),
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),

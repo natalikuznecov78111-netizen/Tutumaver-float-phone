@@ -79,7 +79,7 @@ async function buildDwellingMessages(
         appTags,
         scheduleSummary: buildCalendarScheduleMarker("character", characterId, getWeekStartIso(new Date())),
         coreMemories: coreMemories ? formatCoreMemories(coreMemories) : "",
-        longTermMemories: memories ? formatLongTermMemories(memories) : "",
+        longTermMemories: memories ? formatLongTermMemories(memories) : "", memoryRecallEntries: memories || [],
         worldBookActivationContext: wbActivationContext,
         recentBlocks,
         unifiedRecentItems,
@@ -241,7 +241,7 @@ export async function generateDwellingLayout(
 
         const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
             characterName: loadCharacters().find(c => c.id === characterId)?.name,
-        }, {
+        }, { operation: "generateDwellingLayout",
             appId: "dwelling",
             appTags,
         });
@@ -317,7 +317,7 @@ export async function generateItemHtml(
         );
         const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
             characterName: loadCharacters().find(c => c.id === characterId)?.name,
-        }, {
+        }, { operation: "generateItemHtml",
             appId: "dwelling",
             appTags,
         });
@@ -365,3 +365,4 @@ export async function previewDwellingPromptPayload(
         presetName: preset?.name ?? "默认预设",
     };
 }
+

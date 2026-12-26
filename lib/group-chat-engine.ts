@@ -1,4 +1,6 @@
+import { getOnlineInputRequirement, resolveOnlineInputIds, withOnlineInputActivation } from "./online-input-integrity";
 import { loadWalletState, getWalletVisibleCurrencies, getWalletCurrencyBalance, formatCurrencyAmount } from "./wallet-storage";
+import { splitOfflineInput, offlineHistoryBudget, isCurrentOfflineInput } from "./offline-input-integrity";
 import { MUSIC_SHARE_FORMAT_INSTRUCTION } from "./music-share-format";
 import { offlineSpeechInstruction } from "./offline-dialogue";
 import { loadChatOfflineSceneState } from "./chat-offline-storage";
@@ -276,35 +278,13 @@ export function buildEditableGroupRoundText(
         .join("\n\n");
 }
 
-function scheduleGroupMemorySummarization(
-    participantIds: string[],
-    chars: ReturnType<typeof loadCharacters>,
-    history: ChatMessage[],
-    replyCount: number,
-): void {
-    const lastMessage = history[history.length - 1];
-    const userEventCount = lastMessage?.role === "user" ? 1 : 0;
-    const totalNewEvents = userEventCount + replyCount;
-    if (totalNewEvents <= 0) return;
-
-    const uniqueParticipantIds = [...new Set(participantIds)];
-    for (const characterId of uniqueParticipantIds) {
-        const character = chars.find(c => c.id === characterId);
-        if (!character) continue;
-
-        for (let i = 0; i < totalNewEvents; i++) {
-            incrementEventCounter(characterId);
-        }
-
-        maybeRunSummarization(characterId, character.name)
-            .catch(err => console.warn("[GroupChat] Memory counter/summarization failed:", err));
-    }
-}
 
 /**
  * Shared prompt builder for group chat — used by both generate and preview.
  */
 export type GroupChatPromptBuildOptions = {
+    /** Only provided by normal online Chat replies, not call, offline, tool, or director requests. */
+    currentOnlineInputIds?: readonly string[];
     appTags?: string[];
     callFormatInstruction?: string;
     excludeOfflineSessionId?: string;
@@ -316,6 +296,10 @@ export type GroupChatPromptBuildOptions = {
     activeCall?: ActiveGroupCall;
     /** One-time camera screenshot from an explicitly summoned group video call. */
     attachedImages?: string[];
+    onImagesPrepared?: (count:number) => void;
+    rawBindingAppId?: string;
+    excludeRecentEntryIds?: string[];
+    rawInstruction?: string;
 };
 
 async function buildGroupChatPromptMessages(
@@ -328,7 +312,8 @@ async function buildGroupChatPromptMessages(
     const participantIds = session.participantIds || [];
 
     const bindings = loadBindingConfig();
-    const activeSlot = resolveBinding(bindings, undefined, "group_chat");
+    const bindingApp=options?.rawBindingAppId||"group_chat";
+    const activeSlot = resolveBinding(bindings, undefined, bindingApp);
 
     const apiConfigs = loadApiConfigs();
     const boundConfigId = options?.apiConfigId || activeSlot.apiConfigId;
@@ -349,7 +334,7 @@ async function buildGroupChatPromptMessages(
         ? []
         : (activeSlot.regexIds || []).map(id => allRegexes.find(r => r.id === id)).filter(Boolean) as typeof allRegexes;
 
-    const userIdentity = resolveUserIdentity(undefined, "group_chat");
+    const userIdentity = resolveUserIdentity(undefined, bindingApp);
     const userName = userIdentity?.name ?? "用户";
     const baseAppTags = options?.appTags ?? ["group_chat", "text"];
     // 围观群：追加 spectator tag 激活围观语境条目（tags 子集过滤，老条目不受影响）。
@@ -371,7 +356,7 @@ async function buildGroupChatPromptMessages(
         memberTimeContexts[charId] = memberTimeContext;
         const scheduleSummary = buildCalendarScheduleMarker("character", charId, getWeekStartIso(now));
         const currentSchedule = getCurrentCalendarScheduleForPrompt("character", charId, now);
-        const charSlot = resolveBinding(bindings, charId, "group_chat");
+        const charSlot = resolveBinding(bindings, charId, bindingApp);
         const worldBooks = promptProfile?.enableWorldBooks === false
             ? []
             : (charSlot.worldBookIds || []).map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
@@ -379,9 +364,11 @@ async function buildGroupChatPromptMessages(
             userName,
             excludeGroupSessionId: isOfflineMode ? undefined : session.id,
             excludeOfflineSessionId: options?.excludeOfflineSessionId,
+            excludeEntryIds: options?.excludeRecentEntryIds,
             promptTimestampOptions: getPromptTimestampOptionsForTimeContext(memberTimeContext),
         });
         let coreMemories = "", longTermMemories = "";
+        let memoryRecallEntries: import("./memory-types").MemoryEntry[] = [];
         try {
             const [coreResults, results] = await Promise.all([
                 retrieveCoreMemoriesForPrompt(charId, memConfig),
@@ -389,6 +376,7 @@ async function buildGroupChatPromptMessages(
             ]);
             coreMemories = formatCoreMemories(coreResults);
             longTermMemories = formatLongTermMemories(results);
+            memoryRecallEntries = results;
         } catch { /* ignore */ }
         return {
             character,
@@ -397,6 +385,7 @@ async function buildGroupChatPromptMessages(
             currentSchedule,
             coreMemories,
             longTermMemories,
+            memoryRecallEntries,
             currentStateValues: getLatestCharacterStateValues(charId),
         };
     });
@@ -418,27 +407,46 @@ async function buildGroupChatPromptMessages(
     const usesNativeActions = Boolean(nativeToolProtocolForConfig(config) && enabledTools.length > 0);
     const callKnowledge = buildCallKnowledge(history, members.map(m => ({ id:m.character.id, name:m.character.name })), userName);
     const publicHistory = history.filter(message => !message.mediaData?.callAudienceIds);
+    const protectedOnlineInputIds = !isOfflineMode && !session.isSpectator && !promptProfile && !options?.callFormatInstruction
+        && !options?.directorInstruction && !options?.rawBindingAppId && activeAppTags.includes("group_chat")
+        && !activeAppTags.some(tag => ["followup", "voice", "video"].includes(tag))
+        ? resolveOnlineInputIds(publicHistory, options?.currentOnlineInputIds, session.id)
+        : undefined;
     const annotatedHistory = annotateGroupHistory(publicHistory, participantIds, userName);
+    const { history: budgetedHistory, currentInput } = splitOfflineInput(annotatedHistory);
     const {
         truncatedHistory: truncatedAnnotatedHistory,
         wbActivationContext,
         unifiedRecentItems,
-    } = prepareGroupShortTermContext(participantIds, annotatedHistory, {
+    } = prepareGroupShortTermContext(participantIds, budgetedHistory, {
+        protectedOnlineInputIds,
+        tokenBudgetOverride: currentInput.length ? offlineHistoryBudget(memConfig.shortTermTokenBudget, currentInput) : undefined,
         userName,
         excludeGroupSessionId: isOfflineMode ? undefined : session.id,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
+            excludeEntryIds: options?.excludeRecentEntryIds,
         includeNativeToolHistory: usesNativeActions,
         promptTimestampOptions: groupPromptTimestampOptions,
     });
-    const promptHistory = applyVisionImagePromptLimit(
-        truncatedAnnotatedHistory.map(msg => ({ ...msg })),
+    const preparedHistory = applyVisionImagePromptLimit(
+        [...truncatedAnnotatedHistory, ...currentInput].map(msg => ({ ...msg })),
         resolveVisionImagePromptLimit(session),
+        protectedOnlineInputIds,
     );
-    if (config.enableImageRecognition) {
-        for (const msg of promptHistory) {
+    for (const msg of preparedHistory) {
+        const needsOriginalImage = protectedOnlineInputIds?.has(msg.id) && config.enableImageRecognition && !!msg.mediaUrl
+            && (msg.mediaType === "image" || (msg.mediaType === "media_file" && msg.mediaData?.fileType === "image"));
+        if (config.enableImageRecognition) {
             await prepareVisionPromptImageMessage(msg);
         }
+        if (needsOriginalImage && !msg.mediaUrl) {
+            throw new ChatEngineError("本轮图片未能完整读取，未发送请求，请重新添加图片或检查识图设置");
+        }
+        if (isCurrentOfflineInput(msg) && msg.mediaType === "image" && (!config.enableImageRecognition || !msg.mediaUrl)) {
+            throw new ChatEngineError("本轮互动图片未能完整读取，未发送请求，请重新添加图片或检查识图设置");
+        }
     }
+    const { history: promptHistory, currentInput: preparedCurrentInput } = splitOfflineInput(preparedHistory);
 
     const stickerRows = members.map(m => {
         const names = loadCustomStickers(m.character.id).map(sticker => sticker.name).filter(Boolean);
@@ -492,6 +500,8 @@ async function buildGroupChatPromptMessages(
     const llmMessages = assembleGroupPromptPayload({
         members,
         history: promptHistory,
+        currentInput: preparedCurrentInput,
+        protectedOnlineInputIds,
         preset,
         regexes,
         appTags: activeAppTags,
@@ -499,7 +509,7 @@ async function buildGroupChatPromptMessages(
         userName,
         groupName: session.groupName,
         memberNames: memberNames.join("、"),
-        worldBookActivationContext: [wbActivationContext, ...history.filter(message => message.mediaData?.callAudienceIds).slice(-10).map(message => message.content)].filter(Boolean).join("\n"),
+        worldBookActivationContext: [withOnlineInputActivation(wbActivationContext, publicHistory, protectedOnlineInputIds), ...history.filter(message => message.mediaData?.callAudienceIds).slice(-10).map(message => message.content)].filter(Boolean).join("\n"),
         unifiedRecentItems,
         customStickerNames: allStickerNames,
         customStickerExample: firstExample,
@@ -591,7 +601,7 @@ async function buildGroupChatPromptMessages(
     if (callKnowledge) llmMessages.push({ role: "system", content: callKnowledge });
     if (options?.activeCall) llmMessages.push({ role: "system", content: groupCallInstruction(options.activeCall, members.map(m => ({ id:m.character.id, name:m.character.name }))) });
     if(!isOfflineMode&&!options?.callFormatInstruction&&!promptProfile&&activeAppTags.includes("group_chat")&&!activeAppTags.some(t=>t==="voice"||t==="video")){const face=faceToFaceInstruction(loadChatSessions().find(s=>s.id===session.id)??session);if(face)llmMessages.push({role:"system",content:face});}
-    appendEmptyGenerateGuardMessage(llmMessages, config, publicHistory);
+    if (!protectedOnlineInputIds?.size) appendEmptyGenerateGuardMessage(llmMessages, config, publicHistory);
 
     return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags };
 }
@@ -670,6 +680,7 @@ async function runNativeGroupToolLoop(params: {
     };
     let nativeBundle = buildNativeChatTools(enabledTools, expandedSourceIds, nativeToolBuildOptions);
     const requestMessages: LlmRequestMessage[] = toLlmRequestMessages(llmMessages);
+    const onlineInputRequirement = getOnlineInputRequirement(llmMessages);
     const meta = { characterName: `群聊:${session.groupName || "群聊"}`, userName: params.userName };
     const expandableSourceKeys = new Set(enabledTools.filter(tool => !isNativeSingleTool(tool)).map(nativeToolSourceKey));
     let finalRawOutput = "";
@@ -683,6 +694,7 @@ async function runNativeGroupToolLoop(params: {
                     appId: "group_chat",
                     appTags,
                     debugSessionId: session.id,
+                    onlineInputRequirement,
                     signal,
                 }, {
                     onDelta: (text) => callbacks?.onStreamDelta?.(text),
@@ -695,6 +707,7 @@ async function runNativeGroupToolLoop(params: {
                     appId: "group_chat",
                     appTags,
                     debugSessionId: session.id,
+                    onlineInputRequirement,
                     signal,
                 });
             }
@@ -893,6 +906,7 @@ export async function generateGroupChatCompletion(
         promptProfile: options?.promptProfile,
         apiConfigId: options?.apiConfigId,
         directorInstruction: options?.directorInstruction,
+        currentOnlineInputIds: options?.currentOnlineInputIds,
         activeCall: options?.activeCall,
     });
     const faceForParse = session.faceToFaceEnabled && !session.isSpectator && !options?.promptProfile && !options?.callFormatInstruction && appTags.includes("group_chat") && !appTags.some(tag => ["offline","voice","video"].includes(tag)) ? {actions:!!session.faceToFaceActions} : undefined;
@@ -1184,9 +1198,6 @@ export async function generateGroupChatCompletion(
         }
     }
 
-    if (!options?.skipMemorySummarization) {
-        scheduleGroupMemorySummarization(participantIds, chars, history, finalResults.length);
-    }
 
     return finalResults;
 }
@@ -1211,8 +1222,15 @@ export async function generateGroupRawCompletion(
             disableTools: true,
             promptProfile: options?.promptProfile,
             apiConfigId: options?.apiConfigId,
+            rawBindingAppId:options?.rawBindingAppId,
+            excludeRecentEntryIds:options?.excludeRecentEntryIds,
         },
     );
+    if(options?.rawInstruction)llmMessages.push({role:"system",content:options.rawInstruction});
+    const attachedImages=config.enableImageRecognition===true?(options?.attachedImages||[]).filter(url=>/^data:image\//.test(url)):[];
+    if(attachedImages.length)llmMessages.push({role:"user",content:[{type:"text",text:"仅供本轮观影回应的实际截图，按采样顺序。"},...attachedImages.map(url=>({type:"image_url" as const,image_url:{url,detail:options?.appId==='netflix'?"high" as const:"low" as const}}))]});
+    else if(options?.attachedImages?.length&&config.enableImageRecognition!==true)llmMessages.push({role:"system",content:"本次模型未启用图片识别，未收到截图，不得声称看见影片画面。"});
+    options?.onImagesPrepared?.(attachedImages.length);
     const rawOutput = await sendLLMRequest(config, preset, llmMessages, regexes, {
         characterName: `群聊:${session.groupName || "群聊"}`,
     }, {
@@ -1302,12 +1320,13 @@ export async function generateGroupOfflineChatCompletion(
     // 会话里关了「摘要自动补提」就不再多发这一次请求：漏了就漏了，只调一次 API
     const MAX_SUMMARY_RETRY = sceneMode || session.offlineSummaryRetry === false ? 0 : 2;
     const lastUserMessage = [...llmMessages].reverse().find(m => m.role === "user");
+    const currentUserMessages = llmMessages.filter(message => message.role === "user" && message._debugMeta?.marker?.includes("Current Offline Input ["));
     for (let attempt = 0; attempt < MAX_SUMMARY_RETRY; attempt += 1) {
         if (parsed.summary.trim()) break;
         if (!parsed.content.trim() && !rawOutput.trim()) break; // 连正文都没有，补提没有意义
         const retryMessages: LLMMessage[] = [
             ...(llmMessages[0]?.role === "system" ? [llmMessages[0]] : []),
-            ...(lastUserMessage ? [lastUserMessage] : []),
+            ...(currentUserMessages.length ? currentUserMessages : lastUserMessage ? [lastUserMessage] : []),
             { role: "assistant", content: rawOutput },
             {
                 role: "user",
@@ -1316,7 +1335,7 @@ export async function generateGroupOfflineChatCompletion(
         ];
         throwIfAborted(options?.signal);
         // 补提请求不带 onReasoning：避免用补提请求的思维链覆盖主请求已累积的完整思维链
-        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
+        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages.map(message => ({ ...message, _debugMeta: undefined })), regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
         const retried = parseOfflineResponse(retryRaw, summaryTag);
         if (retried.summary.trim()) {
             parsed = { ...parsed, summary: retried.summary.trim() };
@@ -1364,6 +1383,7 @@ export async function previewGroupPromptRequestSnapshot(
 ): Promise<DebugPromptSnapshot> {
     const { llmMessages, config, preset, memberNames, enabledTools, userName, appTags } = await buildGroupChatPromptMessages(session, history, { ...options });
     const requestMessages = toLlmRequestMessages(llmMessages);
+    const onlineInputRequirement = getOnlineInputRequirement(llmMessages);
     const meta = { characterName: `群聊:${session.groupName || "群聊"}`, userName };
 
     if (nativeToolProtocolForConfig(config) && enabledTools.length > 0) {
@@ -1377,7 +1397,7 @@ export async function previewGroupPromptRequestSnapshot(
             characterName: `群聊:${session.groupName || "群聊"}`,
             userName,
         });
-        const request = buildProviderRequest(config, preset, requestMessages, { tools: nativeBundle.definitions });
+        const request = buildProviderRequest(config, preset, requestMessages, { tools: nativeBundle.definitions, onlineInputRequirement });
         return publishDebugPromptSnapshot({
             request,
             config,
@@ -1393,7 +1413,7 @@ export async function previewGroupPromptRequestSnapshot(
         });
     }
 
-    const request = buildProviderRequest(config, preset, requestMessages);
+    const request = buildProviderRequest(config, preset, requestMessages, { onlineInputRequirement });
     return publishDebugPromptSnapshot({
         request,
         config,

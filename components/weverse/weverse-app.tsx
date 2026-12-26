@@ -1,6 +1,8 @@
 "use client";
+import {LiveMemoryDialog,LiveMemoryDeleteDialog} from "@/components/memory/live-memory-dialog";
+import { isSupportingCharacter } from "@/lib/character-types";
 import {TextImage} from '@/components/media/text-image';
-import { shareWeverseReplayToChat } from "@/lib/weverse-replay-share";
+
 
 import { useAppBack } from "@/lib/back-navigation";
 import { AppNotificationSetting } from "@/components/social/app-notifications";
@@ -15,7 +17,9 @@ import { resolveAuxiliaryApiConfig } from "@/lib/settings-storage";
 import { Toggle } from "@/components/ui/form";
 import { syncLiveWorldEvent, summarizeWeverseLive } from "@/lib/live-world-sync";
 import { LIVE_CHINESE_PROXY_RULE } from "@/lib/live-chinese-proxy";
-import { recordWeverseReplaySummary } from "@/lib/weverse-memory";
+import { shareWeverseReplayToChat } from "@/lib/weverse-replay-share";
+import { recordWeverseReplaySummary,cachedWeverseReplaySummary } from "@/lib/weverse-memory";
+import {memoryRawVersion} from "@/lib/memory-classification";
 import { initialWvsViewers, nextWvsViewers } from "@/lib/weverse-live-metrics";
 import { unlockedScheduleContent } from "@/lib/schedule-public-content";
 import { useGenerationFeedback } from "@/components/generation-feedback";
@@ -110,8 +114,6 @@ import {
   deleteWeverseProjectionEventForComment,
   deleteWeverseProjectionEventsForPost,
 } from "@/lib/weverse-memory";
-import { incrementEventCounter } from "@/lib/memory-storage";
-import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
 import { appendPhotoRecords, createPhotoId, loadPhotoLibrary, PHOTO_LIBRARY_UPDATED_EVENT } from "@/lib/photo-library-storage";
 import type { PhotoRecord } from "@/lib/photo-library-types";
@@ -415,6 +417,8 @@ export function WeverseApp({ visible=true, onClose, onNotice: externalNotice }: 
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [shareLive,setShareLive]=useState<WeverseLive|null>(null);
+  const [memoryLive,setMemoryLive]=useState<WeverseLive|null>(null);
+  const [deleteReplay,setDeleteReplay]=useState<WeverseLive|null>(null);
   const [sharingReplay,setSharingReplay]=useState(false);
   const [userActions,setUserActions]=useState<string|null>(null);
   const [userLiveDraft, setUserLiveDraft] = useState<{ communityId: string; title: string; theme: string; guestIds?: string[] } | null>(null);
@@ -616,7 +620,7 @@ export function WeverseApp({ visible=true, onClose, onNotice: externalNotice }: 
     if (settingsOpen) { setSettingsOpen(false); return; }
     if (drawerOpen) { setDrawerOpen(false); return; }
     if(memberEditor){setMemberEditor(null);return;}
-    if(liveActions){setLiveActions(null);return;}if(shareLive){setShareLive(null);return;}if(userActions){setUserActions(null);return;}if(userLiveDraft){setUserLiveDraft(null);return;}if(communityEditor){setCommunityEditor(null);return;}if(composerOpen){setComposerOpen(false);return;}
+    if(memoryLive){setMemoryLive(null);return;}if(deleteReplay){setDeleteReplay(null);return;}if(liveActions){setLiveActions(null);return;}if(shareLive){setShareLive(null);return;}if(userActions){setUserActions(null);return;}if(userLiveDraft){setUserLiveDraft(null);return;}if(communityEditor){setCommunityEditor(null);return;}if(composerOpen){setComposerOpen(false);return;}
     if (notificationsOpen) { setNotificationsOpen(false); return; }
     if (routeStack.length > 1) setRouteStack(previous => previous.slice(0, -1).filter(routeExists));
     else onClose();
@@ -1212,9 +1216,7 @@ ${error instanceof Error ? error.message : "请重试"}`);
 
   const removeLiveReplay = (live: WeverseLive) => {
     if (live.status !== "ended") return;
-    if (!window.confirm(`删除回放「${live.title}」？删除后会从成员 Live 和 Community 的 Live·Media 中一起移除。`)) return;
-    setState(deleteWeverseLive(live.id));
-    onNotice?.("直播回放已删除");
+    setDeleteReplay(live);
   };
 
   const applyReplayCoverFile = async (file?: File) => {
@@ -1322,10 +1324,6 @@ ${error instanceof Error ? error.message : "请重试"}`);
     addWeversePost(artistPost);
     if (!options?.historical) pushNotification({ kind: "artistPost", communityId: community.id, title: `${member.displayName} 发布了新帖`, body: artistPost.originalBody || artistPost.body, avatarUrl: member.avatarUrl, targetType: "post", targetId: artistPost.id, characterId, createdAt: artistPost.createdAt });
     if (!options?.historical) recordWeverseArtistPostEvent({ characterId, characterName: member.displayName, communityName: community.name, postId: artistPost.id, body: artistPost.body, originalBody: artistPost.originalBody, hasPhoto: Boolean(artistPost.imageUrl), timestamp: new Date(artistPost.createdAt).toISOString() });
-    if (!options?.historical) {
-      incrementEventCounter(characterId);
-      maybeRunSummarization(characterId, member.displayName).catch(() => undefined);
-    }
     return artistPost;
   };
 
@@ -1449,7 +1447,7 @@ ${error instanceof Error ? error.message : "请重试"}`);
     return [] as WeverseComment[];
   };
 
-  const maybeAddArtistReply = async (community: WeverseCommunity, post: WeversePost, preferredComments?: WeverseComment[], options?: { createdAt?: number; historical?: boolean }) => {
+  const maybeAddArtistReply = async (community: WeverseCommunity, post: WeversePost, preferredComments?: WeverseComment[], options?: { createdAt?: number; historical?: boolean;memoryBatchId?:string }) => {
     if (isPersonalWeverseCommunity(community)) return;
     const latestPost = loadWeverseState().posts.find((item) => item.id === post.id) || post;
     const candidates = (preferredComments?.length ? preferredComments : latestPost.comments)
@@ -1487,15 +1485,12 @@ ${error instanceof Error ? error.message : "请重试"}`);
       communityName: community.name,
       postId: post.id,
       commentId: artistComment.id,
+      memoryBatchId:options?.memoryBatchId,
       targetName: targetAuthor.name,
       targetBody: target.originalBody || target.body,
       replyBody: artistComment.originalBody || artistComment.body,
       timestamp: new Date(artistComment.createdAt).toISOString(),
     });
-    if (!options?.historical) {
-      incrementEventCounter(artistId);
-      maybeRunSummarization(artistId, member.displayName).catch(() => undefined);
-    }
     return true;
   };
 
@@ -1537,11 +1532,12 @@ ${error instanceof Error ? error.message : "请重试"}`);
       const comments = await addFanPosts(community, artistPost, true, {generated:generated.fanBatch});
       const reply = generated.artistReply;
       const parent = reply && comments[reply.commentIndex];
-      if (reply && parent) addWeverseComments(artistPost.id,[{
+      if(reply&&parent){const comment:WeverseComment={
         id:createWeverseId("wvs_artist_reply"),authorType:"artist",authorId:characterId,
-        body:reply.translated,originalBody:reply.original !== reply.translated ? reply.original : undefined,
+        body:reply.translated,originalBody:reply.original!==reply.translated?reply.original:undefined,
         parentId:parent.id,createdAt:Math.max(Date.now(),parent.createdAt+1),
-      }]);
+      };addWeverseComments(artistPost.id,[comment]);const member=resolveMember(community,characterId),author=resolveCommentAuthor(parent,artistPost);
+      recordWeverseArtistReplyEvent({characterId,characterName:member.displayName,communityName:community.name,postId:artistPost.id,commentId:comment.id,memoryBatchId:artistPost.id,targetName:author.name,targetBody:parent.originalBody||parent.body,replyBody:comment.originalBody||comment.body,timestamp:new Date(comment.createdAt).toISOString()});}
       for (const followup of generated.followups ?? []) {
         const post = loadWeverseState().posts.find(item => item.id === followup.postId && item.communityId === community.id);
         if (post) await addFanPosts(community, post, false, {generated:{posts:[],comments:followup.comments}});
@@ -1589,7 +1585,7 @@ ${error instanceof Error ? error.message : "请重试"}`);
       const artistPost = await generateArtistForCommunity(community);
       if (artistPost) {
         const fanComments = await addFanPosts(community, artistPost, false);
-        await maybeAddArtistReply(community, artistPost, fanComments);
+        await maybeAddArtistReply(community, artistPost, fanComments,{memoryBatchId:artistPost.id});
       }
       setState(loadWeverseState());
       setCommunityTab("feed");
@@ -2043,7 +2039,7 @@ ${error instanceof Error ? error.message : "请重试"}`);
           <button type="button" className={styles.more} onClick={() => setPostMenuId(post.id)} aria-label="贴文菜单"><MoreHorizontal size={20} /></button>
         </div>
         {post.postType === "voice" && post.authorType === "artist" ? <WeverseVoicePost post={post} onNotice={onNotice} /> : post.body ? <div className={styles.postBody} onClick={() => !detail && navigate({ type: "post", postId: post.id })}>{showOriginal && post.originalBody ? post.originalBody : post.body}</div> : null}
-        {post.photoDescription && post.photoSource!=='album'?<TextImage appId="weverse" contentId={post.id} prompt={post.photoDescription} characterId={post.authorType==='artist'?post.authorId:undefined} initialRef={post.imageUrl} onApply={(ref,prompt)=>setState(updateWeversePost(post.id,{imageUrl:ref,photoDescription:prompt,photoSource:ref?'generated':undefined,photoLibraryId:undefined}))}/>:post.imageUrl || post.photoDescription ? <div onContextMenu={event => { event.preventDefault(); setPhotoEditor({ postId: post.id, description: post.photoDescription || "" }); }} onTouchStart={() => { if (photoHoldTimer.current) clearTimeout(photoHoldTimer.current); photoHoldTimer.current = setTimeout(() => { setPhotoEditor({ postId: post.id, description: post.photoDescription || "" }); photoHoldTimer.current = null; }, 520); }} onTouchEnd={() => { if (photoHoldTimer.current) clearTimeout(photoHoldTimer.current); photoHoldTimer.current = null; }} onTouchMove={() => { if (photoHoldTimer.current) clearTimeout(photoHoldTimer.current); photoHoldTimer.current = null; }}>{post.imageUrl ? <WeversePostImage src={post.imageUrl} onClick={() => !detail && !photoEditor && navigate({ type: "post", postId: post.id })} /> : <button type="button" className={styles.textPhotoCard} onClick={() => setPhotoEditor({ postId: post.id, description: post.photoDescription || "" })}><span className={styles.textPhotoScroll}>{post.photoDescription}</span></button>}</div> : null}
+        {post.photoDescription && post.photoSource!=='album'?<TextImage userOwned={post.authorType==='user'} appId="weverse" contentId={post.id} prompt={post.photoDescription} characterId={post.authorType==='artist'?post.authorId:undefined} initialRef={post.imageUrl} onApply={(ref,prompt)=>setState(updateWeversePost(post.id,{imageUrl:ref,photoDescription:prompt,photoSource:ref?'generated':undefined,photoLibraryId:undefined}))}/>:post.imageUrl || post.photoDescription ? <div onContextMenu={event => { event.preventDefault(); setPhotoEditor({ postId: post.id, description: post.photoDescription || "" }); }} onTouchStart={() => { if (photoHoldTimer.current) clearTimeout(photoHoldTimer.current); photoHoldTimer.current = setTimeout(() => { setPhotoEditor({ postId: post.id, description: post.photoDescription || "" }); photoHoldTimer.current = null; }, 520); }} onTouchEnd={() => { if (photoHoldTimer.current) clearTimeout(photoHoldTimer.current); photoHoldTimer.current = null; }} onTouchMove={() => { if (photoHoldTimer.current) clearTimeout(photoHoldTimer.current); photoHoldTimer.current = null; }}>{post.imageUrl ? <WeversePostImage src={post.imageUrl} onClick={() => !detail && !photoEditor && navigate({ type: "post", postId: post.id })} /> : <button type="button" className={styles.textPhotoCard} onClick={() => setPhotoEditor({ postId: post.id, description: post.photoDescription || "" })}><span className={styles.textPhotoScroll}>{post.photoDescription}</span></button>}</div> : null}
         {post.postType !== "voice" && post.originalBody && post.originalBody !== post.body ? <button type="button" className={styles.translateBtn} onClick={() => setShowOriginalByPost((prev) => ({ ...prev, [post.id]: !showOriginal }))}>{showOriginal ? "查看翻译" : "查看原文"}</button> : null}
         {renderPostActions(post, detail)}
       </article>
@@ -2156,7 +2152,7 @@ ${error instanceof Error ? error.message : "请重试"}`);
         <button type="button" onClick={() => { setEditingReplayCoverId(live.id); window.setTimeout(() => replayCoverInputRef.current?.click(), 0); }}><ImagePlus size={14} /> 更换封面</button>
         <button type="button" onClick={() => setShareLive(live)}>分享</button><button type="button" className={styles.liveReplayDelete} onClick={() => removeLiveReplay(live)}><Trash2 size={14} /> 删除回放</button>
         <div className={styles.liveReplaySyncActions}>
-        <button type="button" disabled={Boolean(syncingReplayId)} onClick={() => void syncReplay(live, false)}>同步记忆</button>
+        <button type="button" disabled={Boolean(syncingReplayId)} onClick={() => setMemoryLive(live)}>记忆摘要</button>
         <button type="button" disabled={Boolean(syncingReplayId)} onClick={() => void syncReplay(live, true)}>同步到公开世界线</button>
         </div>
       </div> : null}
@@ -2639,7 +2635,9 @@ ${error instanceof Error ? error.message : "请重试"}`);
         </button>
       </nav> : null}
 
-      {shareLive && <div className={styles.sheetMask} onClick={()=>!sharingReplay && setShareLive(null)}><section className={`${styles.sheet} ${styles.actionSheet}`} onClick={e=>e.stopPropagation()}><div className={styles.sheetTitle}><h2>分享回放给谁看</h2><button disabled={sharingReplay} type="button" onClick={()=>setShareLive(null)}><X size={20}/></button></div><p className={styles.editorHint}>生成观看摘要并分享到 Chat，不自动触发回复。</p>{characters.map(c=><button type="button" key={c.id} disabled={sharingReplay} onClick={async()=>{const live=shareLive;setSharingReplay(true);try{const api=resolveAuxiliaryApiConfig("memorySummaryApiConfigId");if(!api)throw new Error("请先配置记忆总结 API");const chunks:string[]=[];const source=live.segments.filter(x=>x.createdAt<=(live.endedAt||Date.now())).map(x=>`${x.kind}: ${x.original}`).join("\n");for(let i=0;i<source.length;i+=12000){const out=await simpleLLMCall(api,[{role:"user",content:`将以下直播实际内容概括为第三人称中文观看摘要，保留主播发言、动作和重要事实，省略重复闲聊，约300字。只输出摘要，不替观看者发言，不编造情绪。\n${source.slice(i,i+12000)}`}]);if(!out.content?.trim()||out.wasTruncated)throw new Error("摘要生成失败，请重试");chunks.push(out.content.trim());}if(!chunks.length)throw new Error("这场直播还没有可总结的正文");if(!loadWeverseState().lives.some(x=>x.id===live.id))throw new Error("回放已删除");recordWeverseReplaySummary(c.id,live.id,live.title,chunks.join("\n"));shareWeverseReplayToChat(live,c.id,chunks.join("\n"));onNotice?.(`已分享到 ${c.name} 的 Chat`);setShareLive(null);}catch(e){onNotice?.(e instanceof Error?e.message:String(e));}finally{setSharingReplay(false);}}}>{sharingReplay?"正在生成摘要…":c.name}</button>)}</section></div>}
+      {memoryLive&&<LiveMemoryDialog platform="weverse" id={memoryLive.id} title={memoryLive.title} onClose={()=>setMemoryLive(null)}/>}
+      {deleteReplay&&<LiveMemoryDeleteDialog title={deleteReplay.title} onClose={()=>setDeleteReplay(null)} onConfirm={()=>{setState(deleteWeverseLive(deleteReplay.id));setDeleteReplay(null);onNotice?.("直播回放已删除");}}/>}
+      {shareLive && <div className={styles.sheetMask} onClick={()=>!sharingReplay && setShareLive(null)}><section className={`${styles.sheet} ${styles.actionSheet}`} onClick={e=>e.stopPropagation()}><div className={styles.sheetTitle}><h2>分享回放给谁看</h2><button disabled={sharingReplay} type="button" onClick={()=>setShareLive(null)}><X size={20}/></button></div><p className={styles.editorHint}>生成观看摘要并分享到 Chat，不自动触发回复。</p>{characters.map(c=><button type="button" key={c.id} disabled={sharingReplay} onClick={async()=>{const live=shareLive;setSharingReplay(true);try{const material=(row:WeverseLive)=>row.segments.filter(x=>x.createdAt<=(row.endedAt||Date.now())&&x.kind!=="system").map(x=>`${x.characterId||""} ${x.kind}: ${x.original}`).join("\n");const source=material(live),fingerprint=memoryRawVersion(source);let summary=cachedWeverseReplaySummary(c.id,live.id,fingerprint);if(!summary){const api=resolveAuxiliaryApiConfig("memorySummaryApiConfigId");if(!api)throw new Error("请先配置记忆总结 API");const chunks:string[]=[];for(let i=0;i<source.length;i+=12000){const out=await simpleLLMCall(api,[{role:"user",content:`将以下直播实际内容概括为第三人称中文观看摘要，保留主播发言、动作和重要事实，省略重复闲聊，约300字。只输出摘要，不替观看者发言，不编造情绪。\n${source.slice(i,i+12000)}`}]);if(!out.content?.trim()||out.wasTruncated)throw new Error("摘要生成失败，请重试");chunks.push(out.content.trim());}if(!chunks.length)throw new Error("这场直播还没有可总结的正文");summary=chunks.join("\n");}const latest=loadWeverseState().lives.find(x=>x.id===live.id);if(!latest||memoryRawVersion(material(latest))!==fingerprint)throw new Error("回放已删除或变化，请重试");recordWeverseReplaySummary(c.id,live.id,live.title,summary,fingerprint);shareWeverseReplayToChat(latest,c.id,summary);onNotice?.(`已分享到 ${c.name} 的 Chat`);setShareLive(null);}catch(e){onNotice?.(e instanceof Error?e.message:String(e));}finally{setSharingReplay(false);}}}>{sharingReplay?"正在生成摘要…":c.name}</button>)}</section></div>}
       {userActions && <div className={styles.sheetMask} onClick={()=>setUserActions(null)}><section className={`${styles.sheet} ${styles.actionSheet} wvs-create-popover`} onClick={e=>e.stopPropagation()}><div className={styles.sheetTitle}><h2>发布</h2><button type="button" onClick={()=>setUserActions(null)}><X size={20}/></button></div><button type="button" onClick={()=>{openComposer("artist",userActions);setUserActions(null);}}>艺人动态</button><button type="button" onClick={()=>{setUserLiveDraft({communityId:userActions,title:"",theme:""});setUserActions(null);}}>艺人 Live</button></section></div>}
       {userLiveDraft && (() => {
         const community = communityMap.get(userLiveDraft.communityId);
@@ -2781,7 +2779,7 @@ ${error instanceof Error ? error.message : "请重试"}`);
               <div className={styles.scheduleSyncToggle}>
                 <span><b>中文代输入</b><small>中文台词和留言按直播当前语言理解</small></span>
                 <Toggle checked={communityEditor.chineseProxyInput !== false} onChange={checked => setCommunityEditor({ ...communityEditor, chineseProxyInput: checked })} />
-              </div><p className={styles.editorHint}>同一个角色可以同时加入多个 Community；底层仍是同一个角色、同一套记忆和相册。</p><div className={styles.memberPicker}><button type="button" className={`${styles.memberPickCard} ${communityEditor.userCommunity ? styles.memberPickActive : ""}`} onClick={()=>setCommunityEditor({...communityEditor,userCommunity:!communityEditor.userCommunity})}><Avatar text={artistName} imageUrl={artistAvatar} tone="soft" className={styles.memberPickAvatar}/><span className={styles.memberPickName}>{artistName}</span><span className="wvs-self-badge">我</span><i>{communityEditor.userCommunity?"✓":"+"}</i></button>{characters.map((char) => { const checked = communityEditor.selectedCharacterIds.includes(char.id); return <button type="button" key={char.id} className={`${styles.memberPickCard} ${checked ? styles.memberPickActive : ""}`} onClick={() => setCommunityEditor({ ...communityEditor, selectedCharacterIds: checked ? communityEditor.selectedCharacterIds.filter((id) => id !== char.id) : [...communityEditor.selectedCharacterIds, char.id] })}><Avatar text={char.name} imageUrl={char.avatar} tone="soft" className={styles.memberPickAvatar} /><span className={styles.memberPickName}>{char.name}</span><i>{checked ? "✓" : "+"}</i></button>; })}</div>{!characters.length ? <div className={styles.emptyMini}>当前还没有角色，请先在「角色」App 建立角色。</div> : null}</div>{communityEditor.id ? <div className={styles.editorSection}><h3>危险操作</h3><button type="button" className={styles.dangerButton} onClick={() => { const community = communityMap.get(communityEditor.id!); if (community) removeCommunity(community); }}><Trash2 size={16} /> 删除 Community</button></div> : null}</div></div> : null}
+              </div><p className={styles.editorHint}>同一个角色可以同时加入多个 Community；底层仍是同一个角色、同一套记忆和相册。</p><div className={styles.memberPicker}><button type="button" className={`${styles.memberPickCard} ${communityEditor.userCommunity ? styles.memberPickActive : ""}`} onClick={()=>setCommunityEditor({...communityEditor,userCommunity:!communityEditor.userCommunity})}><Avatar text={artistName} imageUrl={artistAvatar} tone="soft" className={styles.memberPickAvatar}/><span className={styles.memberPickName}>{artistName}</span><span className="wvs-self-badge">我</span><i>{communityEditor.userCommunity?"✓":"+"}</i></button>{characters.filter(c=>!isSupportingCharacter(c)).map((char) => { const checked = communityEditor.selectedCharacterIds.includes(char.id); return <button type="button" key={char.id} className={`${styles.memberPickCard} ${checked ? styles.memberPickActive : ""}`} onClick={() => setCommunityEditor({ ...communityEditor, selectedCharacterIds: checked ? communityEditor.selectedCharacterIds.filter((id) => id !== char.id) : [...communityEditor.selectedCharacterIds, char.id] })}><Avatar text={char.name} imageUrl={char.avatar} tone="soft" className={styles.memberPickAvatar} /><span className={styles.memberPickName}>{char.name}</span><i>{checked ? "✓" : "+"}</i></button>; })}</div>{characters.some(isSupportingCharacter)&&<details><summary className={styles.npcFoldTitle}>NPC（配角）</summary><div className={styles.memberPicker}>{characters.filter(isSupportingCharacter).map((char) => { const checked = communityEditor.selectedCharacterIds.includes(char.id); return <button type="button" key={char.id} className={`${styles.memberPickCard} ${checked ? styles.memberPickActive : ""}`} onClick={() => setCommunityEditor({ ...communityEditor, selectedCharacterIds: checked ? communityEditor.selectedCharacterIds.filter((id) => id !== char.id) : [...communityEditor.selectedCharacterIds, char.id] })}><Avatar text={char.name} imageUrl={char.avatar} tone="soft" className={styles.memberPickAvatar} /><span className={styles.memberPickName}>{char.name}</span><i>{checked ? "✓" : "+"}</i></button>; })}</div></details>}{!characters.length ? <div className={styles.emptyMini}>当前还没有角色，请先在「角色」App 建立角色。</div> : null}</div>{communityEditor.id ? <div className={styles.editorSection}><h3>危险操作</h3><button type="button" className={styles.dangerButton} onClick={() => { const community = communityMap.get(communityEditor.id!); if (community) removeCommunity(community); }}><Trash2 size={16} /> 删除 Community</button></div> : null}</div></div> : null}
 
       {memberEditor ? <div className={styles.sheetMask} onMouseDown={(event) => { if (event.currentTarget === event.target) setMemberEditor(null); }}>
         <section className={styles.sheet} role="dialog" aria-modal="true" aria-label="成员 Weverse 资料" onKeyDown={e=>{if(e.key==="Escape")setMemberEditor(null);}}>

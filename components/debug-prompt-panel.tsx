@@ -1,9 +1,10 @@
 "use client";
 
 import { useState, useEffect, useRef, useSyncExternalStore, useMemo, useCallback, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type CSSProperties } from "react";
-import { getDebugChatState, getDebugPromptSnapshot, subscribeDebugChatState, subscribeDebugPromptSnapshot, type DebugPromptSnapshot } from "@/lib/debug-store";
+import { getDebugChatState, getDebugPromptSnapshot, subscribeDebugChatState, subscribeDebugPromptSnapshot, getDebugTokenRounds, getDebugRequestCounts, subscribeDebugTokenRounds, estimateDebugPromptTokens, type DebugPromptSnapshot } from "@/lib/debug-store";
 import { previewPromptRequestSnapshot, ChatEngineError } from "@/lib/chat-engine";
 import { previewGroupPromptRequestSnapshot } from "@/lib/group-chat-engine";
+import { currentOnlineInputIds } from "@/lib/online-input-integrity";
 import { FileText, Tags, X } from "lucide-react";
 import {
     getFloatingDockState,
@@ -54,8 +55,10 @@ import type { CoCreateMode } from "@/lib/cocreate-types";
 import type { MapWorld, GameSave } from "@/lib/map-types";
 
 
+import {DEBUG_REQUEST_APPS,debugRequestMatchesApp,debugRequestTask,debugTaskLabel,debugAppLabel,type CapturedPromptAppId} from '@/lib/debug-request-catalog';
+
 type CoreDebugMode = "chat" | "moments" | "calendar" | "story" | "vn";
-type DebugMode = CoreDebugMode | ExtraPromptAppId;
+type DebugMode = CoreDebugMode | ExtraPromptAppId | CapturedPromptAppId;
 
 type UnifiedMessage = {
     role: string;
@@ -103,9 +106,22 @@ function isExtraPromptMode(mode: DebugMode): mode is ExtraPromptAppId {
 export function DebugPromptPanel() {
     const chatState = useSyncExternalStore(subscribeDebugChatState, getDebugChatState, () => null);
     const promptSnapshot = useSyncExternalStore(subscribeDebugPromptSnapshot, getDebugPromptSnapshot, () => null);
+    const tokenRounds = useSyncExternalStore(subscribeDebugTokenRounds, getDebugTokenRounds, getDebugTokenRounds);
     const [collapsed, setCollapsed] = useState(true);
     const [enabled, setEnabled] = useState(false);
     const [mode, setMode] = useState<DebugMode>("chat");
+    const requestCounts = useSyncExternalStore(subscribeDebugTokenRounds, getDebugRequestCounts, getDebugRequestCounts);
+    const [requestView,setRequestView] = useState<'actual'|'preview'>('actual');
+    const [actualTask,setActualTask] = useState('');
+    const [actualCharacter,setActualCharacter] = useState('');
+    const [actualRequestId,setActualRequestId] = useState('');
+    const appRounds = tokenRounds.filter(round=>round.snapshot&&debugRequestMatchesApp(round.snapshot,mode));
+    const taskOptions = [...new Set(appRounds.map(round=>debugRequestTask(round.snapshot)))];
+    const characterOptions = [...new Set(appRounds.map(round=>round.snapshot.characterName).filter((name):name is string=>!!name))];
+    const actualRounds = appRounds.filter(round=>(!actualTask||debugRequestTask(round.snapshot)===actualTask)&&(!actualCharacter||round.snapshot.characterName===actualCharacter));
+    const selectedActualRound = actualRounds.find(round=>round.id===actualRequestId)||actualRounds[0];
+    const actualSnapshot = selectedActualRound?.snapshot;
+    const hasConfiguredPreview = ['chat','moments','calendar','story','vn'].includes(mode)||isExtraPromptMode(mode);
     const [floatingPosition, setFloatingPosition] = useState<FloatingPosition | null>(null);
     const [draggingFloatingButton, setDraggingFloatingButton] = useState(false);
     const [floatingDockEnabled, setFloatingDockEnabled] = useState(false);
@@ -300,6 +316,7 @@ export function DebugPromptPanel() {
 
     // Get unified messages for display.
     const displayMessages: UnifiedMessage[] = (() => {
+        if(requestView==='actual') return actualSnapshot?.messages||[];
         if (mode === "chat" && activeChatSnapshot) {
             return activeChatSnapshot.messages.map(m => ({
                 role: m.role,
@@ -355,7 +372,7 @@ export function DebugPromptPanel() {
         return [];
     })();
 
-    const resultMeta = mode === "chat"
+    const resultMeta = requestView==='actual' ? actualSnapshot : mode === "chat"
         ? activeChatSnapshot
         : mode === "moments"
             ? momentsResult
@@ -394,14 +411,16 @@ export function DebugPromptPanel() {
             } else {
                 const latestMessages = loadChatMessages(activeChatSession.id);
                 if (activeChatSession.isGroup) {
-                    await previewGroupPromptRequestSnapshot(activeChatSession, latestMessages);
+                    await previewGroupPromptRequestSnapshot(activeChatSession, latestMessages, {
+                        currentOnlineInputIds: currentOnlineInputIds(latestMessages, activeChatSession.id),
+                    });
                 } else {
                     await previewPromptRequestSnapshot(
                         activeChatSession,
                         latestMessages,
                         followUpMode
                             ? { followUpAuto: true, appTags: ["chat", "text", "followup"] }
-                            : { appTags: ["chat", "text"] }
+                            : { appTags: ["chat", "text"], currentOnlineInputIds: currentOnlineInputIds(latestMessages, activeChatSession.id) }
                     );
                 }
             }
@@ -728,6 +747,7 @@ export function DebugPromptPanel() {
     }
 
     function handleModeChange(nextMode: DebugMode) {
+        setRequestView('actual'); setActualTask(''); setActualCharacter(''); setActualRequestId('');
         if (isExtraPromptMode(nextMode)) {
             setExtraAppId(nextMode);
         }
@@ -735,15 +755,9 @@ export function DebugPromptPanel() {
     }
 
     const totalChars = displayMessages.reduce((sum, m) => sum + stringifyContent(m.content).length, 0);
-    const estimatedTokens = Math.round(totalChars / 2);
+    const estimatedTokens = estimateDebugPromptTokens(displayMessages);
 
-    const debugTabs: [DebugMode, string][] = [
-        ["chat", activeChatSession?.isGroup ? "群聊" : "聊天"],
-        ["moments", "朋友圈"],
-        ["calendar", "日历"],
-        ["story", "剧情"],
-        ...EXTRA_PROMPT_APPS.map(app => [app.id, app.label] as [DebugMode, string]),
-    ];
+    const debugTabs: [DebugMode, string][] = DEBUG_REQUEST_APPS.map(([key,label])=>[key,label]);
 
     // ── Character/Post options for moments (memoized) ──
     const charOptions = useMemo(() => {
@@ -1052,6 +1066,8 @@ export function DebugPromptPanel() {
                 </button>
             </div>
 
+            
+            <div className="pv-controls" aria-label="提示词筛选与预览选项">
             {/* Tabs */}
             <div className="pv-tabs">
                 {debugTabs.map(([key, label]) => (
@@ -1062,8 +1078,20 @@ export function DebugPromptPanel() {
             </div>
             <div className="pv-divider" />
 
+            <div className="pv-request-view pv-toolbar">
+                <button type="button" className="pv-toggle" aria-pressed={requestView==='actual'} data-active={requestView==='actual'?"":undefined} onClick={()=>{setRequestView('actual');setError(null);}}>实际请求</button>
+                {hasConfiguredPreview&&<button type="button" className="pv-toggle" aria-pressed={requestView==='preview'} data-active={requestView==='preview'?"":undefined} onClick={()=>{setRequestView('preview');setError(null);}}>配置预览</button>}
+                <span className="pv-toolbar-meta">{requestView==='actual'?'查看记录不会发起新请求。':'按当前配置模拟，实际发送内容见「实际请求」。'}</span>
+            </div>
             {/* Toolbar */}
             <div className="pv-toolbar">
+                {requestView==='actual'&&<>
+                    <select aria-label="生成位置" value={actualTask} onChange={e=>{setActualTask(e.target.value);setActualRequestId('');}} className="pv-select"><option value="">全部生成位置</option>{taskOptions.map(task=><option key={task} value={task}>{debugTaskLabel(task)}</option>)}</select>
+                    <select aria-label="请求角色" value={actualCharacter} onChange={e=>{setActualCharacter(e.target.value);setActualRequestId('');}} className="pv-select"><option value="">全部角色</option>{characterOptions.map(name=><option key={name} value={name}>{name}</option>)}</select>
+                    <select aria-label="实际请求记录" value={selectedActualRound?.id||''} onChange={e=>{setActualRequestId(e.target.value);setExpandedIdx(new Set());}} className="pv-select"><option value="" disabled>暂无实际请求</option>{actualRounds.map(round=><option key={round.id} value={round.id}>{new Date(round.timestamp).toLocaleTimeString()} · {debugTaskLabel(debugRequestTask(round.snapshot))} · {round.snapshot.characterName||round.model}</option>)}</select>
+                    <span className="pv-toolbar-meta">本页累计 {requestCounts.byApp[mode]||0} 次{actualTask?` · 此位置 ${requestCounts.byTask[mode+':'+actualTask]||0} 次`:''}；含失败或取消 · 最近最多 80 条。</span>
+                </>}
+                {requestView==='preview'&&<>
                 {mode === "chat" && (
                     <>
                         <select
@@ -1139,6 +1167,7 @@ export function DebugPromptPanel() {
                     </>
                 )}
                 {isExtraPromptMode(mode) && renderExtraControls()}
+                </>}
                 {displayMessages.length > 0 && (
                     <button onClick={allMessagesExpanded ? collapseAll : expandAll} className="pv-btn pv-btn-ghost">
                         {allMessagesExpanded ? "全部折叠" : "全部展开"}
@@ -1150,9 +1179,11 @@ export function DebugPromptPanel() {
             </div>
             <div className="pv-divider" />
 
+            </div>
             {/* Body */}
             <div ref={scrollRef} className="pv-body">
                 {error && <div className="pv-error">{error}</div>}
+                {requestView==='actual'&&actualSnapshot?.toolPayload&&<details className="pv-personality-details"><summary>本次工具定义</summary><pre className="pv-request-message">{actualSnapshot.toolPayload}</pre></details>}
 
                 {displayMessages.map((msg, idx) => {
                     const isExpanded = expandedIdx.has(idx);
@@ -1206,9 +1237,11 @@ export function DebugPromptPanel() {
 
                 {displayMessages.length === 0 && !error && (
                     <div className="pv-empty">
-                        {mode === "chat"
+                        {requestView==='actual'
+                            ? `本页还没有${debugAppLabel(mode)}在所选位置的请求。先在对应 App 完成一次生成，再回来查看；不补发请求，也不把配置预览计入次数。`
+                            : mode === "chat"
                             ? (activeChatSession
-                                ? (offlinePreviewMode ? "点击「预览 Prompt」查看线下模式的真实提示词（含 <content> 与摘要 XML）" : "点击「预览 Prompt」查看下一轮会发送的真实提示词")
+                                ? (offlinePreviewMode ? "点击「预览 Prompt」查看线下模式的配置预览（含 <content> 与摘要 XML）" : "点击「预览 Prompt」查看下一轮配置预览")
                                 : "选择聊天对象后点击「预览 Prompt」")
                             : mode === "moments" ? "选择角色后点击「预览」查看朋友圈 Prompt"
                             : mode === "calendar" ? "选择角色与日期后点击「预览」"
@@ -1229,7 +1262,7 @@ export function DebugPromptPanel() {
                     <div className="pv-footer">
                         <span>{displayMessages.length} 条消息</span>
                         <span>{totalChars.toLocaleString()} 字符</span>
-                        <span>~{estimatedTokens.toLocaleString()} tokens</span>
+                        <span>输入约 {estimatedTokens.toLocaleString()} tokens</span>
                     </div>
                 </>
             )}
@@ -1237,3 +1270,4 @@ export function DebugPromptPanel() {
         </>
     );
 }
+

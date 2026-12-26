@@ -7,6 +7,7 @@ import type { VoiceApiConfig } from "@/lib/settings-types";
 import { loadVoiceConfigs, saveVoiceConfigs } from "@/lib/settings-storage";
 import { fetchElevenLabsModels, type ElevenLabsModelOption } from "@/lib/elevenlabs-models";
 import { synthesizeSpeech } from "@/lib/tts-service";
+import { fetchMinimaxVoices } from "@/lib/minimax-voices";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { Toggle, Input } from "@/components/ui/form";
 import { Alert } from "@/components/ui/feedback";
@@ -562,19 +563,7 @@ export function VoiceSettings() {
                     setFetchError(prev => ({ ...prev, [config.id]: "填写 API Key 后可同步账户已克隆音色" }));
                     return;
                 }
-                const response = await fetch("/api/voice/minimax-voices", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        apiKey: config.apiKey,
-                        baseUrl: config.baseUrl || DEFAULT_MINIMAX_BASE_URL,
-                    }),
-                });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok) {
-                    throw new Error(data.message || data.error || `同步失败 (${response.status})`);
-                }
-                const clonedVoices = Array.isArray(data.voices) ? data.voices as VoiceOption[] : [];
+                const clonedVoices = await fetchMinimaxVoices(config);
                 const nextCustomVoices = uniqueOptions([...clonedVoices, ...(config.customVoices || [])]);
                 updateConfig(config.id, { customVoices: nextCustomVoices });
                 setFetchedVoices(prev => ({ ...prev, [config.id]: nextCustomVoices }));

@@ -108,6 +108,7 @@ async function resolveReadingInput(
     const readingConfig = loadReadingInteractionConfig();
 
     const input: AssemblerInput = {
+        
         character,
         history: truncatedHistory,
         preset,
@@ -117,7 +118,7 @@ async function resolveReadingInput(
         appId: "reading",
         appTags,
         coreMemories: formatCoreMemories(coreMemories),
-        longTermMemories: formatLongTermMemories(longTermMemories),
+        longTermMemories: formatLongTermMemories(longTermMemories), memoryRecallEntries: longTermMemories,
         recentBlocks,
         unifiedRecentItems,
         bookTitle: options.bookTitle,

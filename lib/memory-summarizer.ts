@@ -1,4 +1,6 @@
-import { timelineEntryKey } from "./memory-classification";
+import {memoryRunState,updateMemoryRunState,withMemoryRun,memoryRunFailed,memoryRunSucceeded,memoryRunSignal} from "./memory-runtime";
+import {acknowledgeMemoryEvents} from "./memory-storage";
+import { timelineEntryKey, isAutomaticMemoryEvent, rawCoverageForTimeline } from "./memory-classification";
 import { memoryOccurredDay, type SummarySegment } from "./memory-event-meta";
 // lib/memory-summarizer.ts
 // Auto-summarization engine: summarizes short-term events into long-term memories.
@@ -12,19 +14,15 @@ import {
     saveMemoryEntry,
     deleteMemoryEntries,
     getEventCounter,
-    resetEventCounter,
     getLastSummarizedTimestamp,
     setLastSummarizedTimestamp,
     incrementCoreMemoryCounter,
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { loadNativeTimeline, formatTimelineForSummarization, filterTimelineByAllowedSources, type NativeTimelineEntry } from "./short-term-assembler";
-import { generateEmbedding, resolveEmbeddingModel } from "./memory-embedding";
 import { simpleLLMCall } from "./api-helpers";
 import { maybeRunCoreMemoryPipeline } from "./core-memory-builder";
 
-/** Per-character lock to prevent concurrent summarization. */
-const summarizingSet = new Set<string>();
 
 /**
  * Check if summarization should run based on event counter, then execute.
@@ -35,19 +33,13 @@ export async function maybeRunSummarization(
     characterId: string,
     characterName: string
 ): Promise<void> {
-    const config = loadMemoryConfig();
-    if (!config.autoSummarizeEnabled) return;
-
-    const counter = getEventCounter(characterId);
-    if (counter < config.summarizationEventInterval) return;
-
-    if (summarizingSet.has(characterId)) return;
-    summarizingSet.add(characterId);
-    try {
-        await runSummarizationPipeline(characterId, characterName);
-    } finally {
-        summarizingSet.delete(characterId);
+    const config=loadMemoryConfig();if(!config.autoSummarizeEnabled)return;
+    const state=memoryRunState(characterId);if(state.paused||(state.retryAfter||0)>Date.now())return;
+    if(!state.baseline){updateMemoryRunState(characterId,{baseline:new Date().toISOString(),historyPending:true,error:'检测到旧历史，请在记忆库选择范围补总结'});acknowledgeMemoryEvents(characterId,getEventCounter(characterId));return;}
+    if(getEventCounter(characterId)<config.summarizationEventInterval){
+      if(config.autoBuildCoreEnabled)await maybeRunCoreMemoryPipeline(characterId,characterName);return;
     }
+    await runSummarizationPipeline(characterId,characterName,{automatic:true});
 }
 
 /**
@@ -56,11 +48,12 @@ export async function maybeRunSummarization(
  * Does NOT delete short-term events — they are only trimmed by token budget elsewhere.
  * API config is resolved from auxiliary binding (global, not per-character).
  */
-export async function runSummarizationPipeline(
+async function runSummarizationUnlocked(
     characterId: string,
     characterName: string,
     options?: {
         force?: boolean;
+        automatic?: boolean;
         selectedEntries?: NativeTimelineEntry[];
         draftOnly?: boolean;
         /** 手动指定总结起点（覆盖进度水位线）；force 为真时忽略 */
@@ -68,6 +61,8 @@ export async function runSummarizationPipeline(
     }
 ): Promise<{ success: boolean; error?: string; draft?: MemoryEntry }> {
     const config = loadMemoryConfig();
+    const counterAtStart=getEventCounter(characterId);
+    const countBoundary=[memoryRunState(characterId).baseline,getLastSummarizedTimestamp(characterId)].filter(Boolean).sort().at(-1);
 
     // Resolve API from auxiliary binding
     const apiConfig = resolveAuxiliaryApiConfig("memorySummaryApiConfigId");
@@ -78,23 +73,23 @@ export async function runSummarizationPipeline(
     // Read native app data (chat messages, moments) directly — no separate event log
     const afterTimestamp = options?.force
         ? undefined
-        : options?.sinceTimestamp ?? (getLastSummarizedTimestamp(characterId) ?? undefined);
+        : options?.sinceTimestamp ?? (options?.automatic ? countBoundary : getLastSummarizedTimestamp(characterId));
     // 记忆来源开关同样作用于长期总结：被关掉的来源不进总结素材。
     // 进度水位线取「过滤后」最后一条的时间，因此关掉的来源不会把水位线推过头，
     // 但已被水位线越过的内容重新打开后也不会回补——这一点在设置里已注明。
     let allEntries = filterTimelineByAllowedSources(
         options?.selectedEntries ?? loadNativeTimeline(characterId, afterTimestamp ? { afterTimestamp, summaryWatermark: !options?.sinceTimestamp } : undefined),
         config.shortTermAllowedSources,
-    ).filter(entry => entry.customAppId !== "question_box"); // Question box projections are revocable.
+    ).filter(entry => Boolean(options?.selectedEntries) || isAutomaticMemoryEvent(entry)); // Independent events are available only through explicit selection.
 
-    if (!options?.selectedEntries && !options?.force) {
+    if (!options?.selectedEntries) {
         const already = new Set((await loadMemoryEntries(characterId)).flatMap(e => Array.isArray(e.metadata?.summarizedEntryKeys) ? e.metadata.summarizedEntryKeys as string[] : []));
-        allEntries = allEntries.filter(e => !already.has(timelineEntryKey(e)));
+        allEntries = allEntries.filter(e => !already.has(timelineEntryKey(e)) || (e.sourceApp==='moments'&&!!afterTimestamp&&e.timestamp>afterTimestamp)); // The watermark limits an old post to newly added comments/likes.
     }
     allEntries.sort((a,b) => a.timestamp.localeCompare(b.timestamp));
-    if (allEntries.length < (options?.selectedEntries ? 1 : 4)) {
-        if (!options?.force) resetEventCounter(characterId);
-        return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
+    if (allEntries.length < 1) {
+        if (!options?.draftOnly && !options?.selectedEntries) acknowledgeMemoryEvents(characterId,counterAtStart);
+        return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "没有可总结的事件" };
     }
 
     const formatted = formatTimelineForSummarization(allEntries);
@@ -102,39 +97,64 @@ export async function runSummarizationPipeline(
 
     const { eventsText, earliest, latest } = formatted;
 
-    // Separate archive sources and months so deleting one archive cannot revoke unrelated facts.
-    const buckets = new Map<string, NativeTimelineEntry[]>();
-    for (const entry of allEntries) {
-        const scope = (entry.sourceKeys || []).filter(k => /^(xhs:|twitter:|phone:|interview:|wvs:|diary:)/.test(k)).sort().join("|") || "ordinary";
-        const base = `${scope}:${memoryOccurredDay(entry.timestamp).slice(0,7)}`;
-        let index = 0;
-        while ((buckets.get(`${base}:${index}`)?.length || 0) >= 20) index++;
-        const key = `${base}:${index}`;
-        buckets.set(key, [...(buckets.get(key) || []), entry]);
-    }
-    const segments: SummarySegment[] = [];
-    for (const group of buckets.values()) {
-        const range = formatTimelineForSummarization(group)!;
+    // A manually selected draft is a user-owned snapshot. It must never advance
+    // automatic counters/deduplication, call embedding, or split into hidden requests.
+    if (options?.selectedEntries && options.draftOnly) {
         const template = config.summarizationPrompt?.trim() || DEFAULT_SUMMARIZATION_PROMPT;
-        const prompt = template.replace(/\{\{char\}\}/gi, characterName).replace(/\{\{earliest\}\}/gi, range.earliest)
-            .replace(/\{\{latest\}\}/gi, range.latest).replace(/\{\{events\}\}/gi, group.map(e => `[发生于 ${e.timestamp}] ${e.content}`).join("\n"))
-            + "\n必须保留实际发生日期和关键细节，区分拍摄/播出、亲历/听说、个人看法/事实。不得将入库日期当成发生日期。";
-        const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], { temperature: 0.3, label: `记忆总结·${characterName}` });
-        if (!result.content || result.wasTruncated) return { success: false, error: result.error || "总结为空或被截断，未保存" };
-        segments.push({ sourceKeys: [...new Set(group.flatMap(e => e.sourceKeys || []))], content: `[${memoryOccurredDay(group[0].timestamp)} — ${memoryOccurredDay(group.map(e => e.occurredTo || e.timestamp).sort().at(-1)!)}] ${result.content.trim()}`, occurredFrom: memoryOccurredDay(group[0].timestamp), occurredTo: memoryOccurredDay(group.map(e => e.occurredTo || e.timestamp).sort().at(-1)!) });
+        const prompt = template.replace(/\{\{char\}\}/gi, characterName)
+            .replace(/\{\{earliest\}\}/gi, earliest).replace(/\{\{latest\}\}/gi, latest)
+            .replace(/\{\{events\}\}/gi, eventsText);
+        const result = await simpleLLMCall(apiConfig, [{ role: "user", content: prompt }], {appId:"memory",
+            temperature: 0.3, signal:memoryRunSignal(characterId), label: `手动选择提炼·${characterName}`,
+        });
+        if (memoryRunSignal(characterId)?.aborted || result.error || !result.content?.trim() || result.wasTruncated) {
+            return { success: false, error: result.error || "总结为空或被截断，未保存" };
+        }
+        const now = new Date().toISOString();
+        return { success: true, draft: {
+            id: `mem_manual_${crypto.randomUUID()}`, characterId,
+            sourceApp: allEntries[0].sourceApp as MemoryEntry["sourceApp"],
+            type: "long_term", content: result.content.trim(), importance: 0.8,
+            createdAt: now, updatedAt: now,
+            metadata: {
+                origin: "user_manual", manualSelection: true,
+                manualSourceKeys: allEntries.map(timelineEntryKey),
+                rawCoverage: rawCoverageForTimeline(allEntries),
+                sourceSessionIds: [...new Set(allEntries.map(e => e.sessionId || e.groupSessionId).filter(Boolean))],
+                occurredFrom: memoryOccurredDay(allEntries[0].timestamp),
+                occurredTo: memoryOccurredDay(allEntries.map(e => e.occurredTo || e.timestamp).sort().at(-1)!),
+            },
+        } };
     }
-    const summary = segments.map(s => s.content).join("\n\n");
 
-    // Generate embedding for the summary (only if vector recall is enabled)
-    let embedding: number[] | undefined;
-    const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
-    if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
-        try {
-            const emb = await generateEmbedding(`${memoryOccurredDay(allEntries[0].timestamp)} — ${memoryOccurredDay(allEntries.map(e => e.occurredTo || e.timestamp).sort().at(-1)!)} ${summary}`, embeddingApiConfig);
-            if (emb) embedding = emb;
-        } catch { /* ignore */ }
+    // One bounded model call per explicit/automatic run. Successful covered IDs are the checkpoint.
+    const available=allEntries;let inputChars=0;const selected:NativeTimelineEntry[]=[];
+    for(const e of available){if(selected.length>=80||inputChars+e.content.length>16000)break;selected.push(e);inputChars+=e.content.length;}
+    if(!selected.length)return {success:false,error:'单个事件过长，请选择较小的Chat范围手动提炼；原文保留'};
+    allEntries=selected;
+    const template=config.summarizationPrompt?.trim()||DEFAULT_SUMMARIZATION_PROMPT;
+    const eventsTextForBatch=selected.map((e,i)=>`[e${i}] [${e.timestamp}] ${e.content}`).join("\n");
+    const request=template.replace(/\{\{char\}\}/gi,characterName).replace(/\{\{earliest\}\}/gi,selected[0].timestamp).replace(/\{\{latest\}\}/gi,selected.at(-1)!.timestamp).replace(/\{\{events\}\}/gi,eventsTextForBatch)+
+      '\n按完整事件/日期分段，保留关键事实，不按每句拆分。每段正文尽量不超过3000字；内容多时多段，不遗漏或截断。返回JSON {"segments":[{"entryIds":["e0"],"content":"事实总结"}]}，entryIds只能引用本批实际提供的编号，每段只能写所引用事件。';
+    updateMemoryRunState(characterId,{pending:available.length,rangeFrom:selected[0].timestamp,rangeTo:selected.at(-1)!.timestamp});
+    const result=await simpleLLMCall(apiConfig,[{role:'user',content:request}],{appId:"memory",temperature:.3,signal:memoryRunSignal(characterId),label:`${options?.automatic?'自动记忆总结':'历史补总结'}·${characterName}·本轮1组（${selected.length}事件）`});
+    if(memoryRunSignal(characterId)?.aborted)return {success:false,error:"总结已暂停，原文与已有进度保留"};
+    if(!result.content?.trim()||result.error||result.wasTruncated)return {success:false,error:result.error||'总结为空或被截断，未保存'};
+    let parsed:unknown;try{parsed=JSON.parse(result.content.slice(result.content.indexOf('{'),result.content.lastIndexOf('}')+1))}catch{}
+    if(!parsed&&/^\s*(?:```(?:json)?\s*)?\{/.test(result.content))return {success:false,error:"总结JSON格式不完整，未保存且不推进进度"};
+    const structured=parsed&&typeof parsed==='object'&&Array.isArray((parsed as {segments?:unknown}).segments)?(parsed as {segments:unknown[]}).segments:null;
+    const segments:SummarySegment[]=[];const covered=new Set<string>();
+    const rows=structured||[{entryIds:selected.map((_,i)=>`e${i}`),content:result.content.trim()}];
+    for(const value of rows){if(!value||typeof value!=='object')continue;const row=value as {entryIds?:unknown;content?:unknown};if(typeof row.content!=='string'||!row.content.trim()||!Array.isArray(row.entryIds))continue;
+      const entries=[...new Set(row.entryIds)].flatMap(id=>typeof id==='string'&&/^e\d+$/.test(id)&&selected[Number(id.slice(1))]?[selected[Number(id.slice(1))]]:[]);if(!entries.length)continue;
+      entries.forEach(e=>covered.add(timelineEntryKey(e)));
+      segments.push({sourceKeys:[...new Set(entries.flatMap(e=>e.sourceKeys||[]))],entryKeys:entries.map(timelineEntryKey),rawCoverage:rawCoverageForTimeline(entries),content:row.content.trim(),occurredFrom:memoryOccurredDay(entries[0].timestamp),occurredTo:memoryOccurredDay(entries.at(-1)!.occurredTo||entries.at(-1)!.timestamp)});
     }
-
+    if(!segments.length)return {success:false,error:'没有有效的事件总结，原文和进度保留'};
+    const processed=selected.filter(e=>covered.has(timelineEntryKey(e)));
+    const summary=segments.map(s=>s.content).join("\n\n");
+    // Keep lexical recall; segmentation never fans out embedding API calls.
+    allEntries=processed;
     // Determine sourceApp: use the most common source among summarized entries
     const sourceCounts = new Map<string, number>();
     for (const e of allEntries) {
@@ -159,42 +179,41 @@ export async function runSummarizationPipeline(
         sourceApp: dominantSource as MemoryEntry["sourceApp"],
         type: "long_term",
         content: summary,
-        embedding,
         importance: 0.8,
         createdAt: now,
         updatedAt: now,
         metadata: {
+            summaryBatchId: `summary:${characterId}:${allEntries[0].timestamp}:${allEntries.at(-1)!.timestamp}`,
             summarizedEvents: allEntries.length,
             summarizedEntryKeys: allEntries.map(timelineEntryKey),
+            rawCoverage: rawCoverageForTimeline(allEntries),
             summarySegments: segments,
-            embeddingModel: embeddingApiConfig ? resolveEmbeddingModel(embeddingApiConfig) : undefined,
+            embeddingModel: undefined,
             occurredFrom: memoryOccurredDay(allEntries[0].timestamp),
             occurredTo: memoryOccurredDay(allEntries.map(e => e.occurredTo || e.timestamp).sort().at(-1)!),
-            timeSpan: `${earliest} ~ ${latest}`,
+            timeSpan: `${selected[0].timestamp} ~ ${selected.at(-1)!.timestamp}`,
             sourceSessionIds,
         },
     };
     if (options?.draftOnly) return { success: true, draft: longTermEntry };
     await saveMemoryEntry(longTermEntry);
 
-    // Update last summarized timestamp + reset counter
-    if (!options?.selectedEntries) {
-        const watermark = allEntries.map(e => e.recordedAt || e.timestamp).sort().at(-1)!;
-        const previous = getLastSummarizedTimestamp(characterId);
-        setLastSummarizedTimestamp(characterId, previous && previous > watermark ? previous : watermark);
-        resetEventCounter(characterId);
+    if(!options?.selectedEntries){
+      // Only a contiguous successfully covered prefix may advance the timestamp cursor.
+      if(processed.length===selected.length){const watermark=selected.map(e=>e.recordedAt||e.timestamp).sort().at(-1)!;const previous=getLastSummarizedTimestamp(characterId);setLastSummarizedTimestamp(characterId,previous&&previous>watermark?previous:watermark);}
+      acknowledgeMemoryEvents(characterId,Math.min(counterAtStart,processed.filter(e=>!countBoundary||(e.recordedAt||e.timestamp)>countBoundary).reduce((n,e)=>n+Math.max(1,e.memoryUnits||1),0)));
     }
-
-    // Enforce long-term limit
-    const allLongTerm = await loadMemoryEntries(characterId);
-    if (allLongTerm.length > config.maxLongTermEntries) {
-        const excess = allLongTerm.slice(0, allLongTerm.length - config.maxLongTermEntries);
-        await deleteMemoryEntries(excess.map(e => e.id));
-    }
-
-    incrementCoreMemoryCounter(characterId);
-    await maybeRunCoreMemoryPipeline(characterId, characterName);
-
-    console.log(`[MemorySummarizer] Summarized ${allEntries.length} entries → 1 long-term memory`);
+    updateMemoryRunState(characterId,{pending:available.length-processed.length,...(options?.force&&available.length===processed.length?{historyPending:false}:{})});
+    // Retention is counted by logical batches and never includes core memories.
+    const stored=(await loadMemoryEntries(characterId)).filter(e=>e.type==='long_term');const batches=[...new Set(stored.map(e=>String(e.metadata?.summaryBatchId||e.id)))];
+    if(batches.length>config.maxLongTermEntries){const remove=new Set(batches.slice(0,batches.length-config.maxLongTermEntries));await deleteMemoryEntries(stored.filter(e=>remove.has(String(e.metadata?.summaryBatchId||e.id))).map(e=>e.id));}
+    incrementCoreMemoryCounter(characterId); // Core work is deferred to another activity, never chained here.
+    console.log(`[MemorySummarizer] Summarized ${allEntries.length} entries → long-term memory parts`);
     return { success: true };
 }
+
+
+export async function runSummarizationPipeline(characterId:string,characterName:string,options?:Parameters<typeof runSummarizationUnlocked>[2]):ReturnType<typeof runSummarizationUnlocked>{
+ return withMemoryRun(characterId,async()=>{try{const result=await runSummarizationUnlocked(characterId,characterName,options);if(!options?.draftOnly&&!memoryRunSignal(characterId)?.aborted){if(result.success)memoryRunSucceeded(characterId);else memoryRunFailed(characterId,result.error||'总结失败');}return result;}catch(error){if(!options?.draftOnly)memoryRunFailed(characterId,String(error));throw error;}},{success:false,error:'该角色已有记忆任务进行中，请稍后继续'});
+}
+

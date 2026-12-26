@@ -4,15 +4,16 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {useAppBack} from "@/lib/back-navigation";
+import {openMusicEnabled} from "@/lib/openmusic-service";
+import {alignMusicLyrics} from "@/lib/music-lyrics";
+import {MusicSourceBadge} from "./music-sources";
 import { useMusicPlayer, type PlayMode } from "@/lib/music-context";
 import { scrollElementWithinContainer } from "@/lib/dom-scroll";
 import { kvGet, kvSet } from "@/lib/kv-db";
 import { extractCoverPalette, DEFAULT_COVER_PALETTE, type CoverPalette } from "@/lib/cover-color";
 import {
-    getUserPlaylists, addTracksToPlaylist, removeTracksFromPlaylist, getNeteasePlayInfo,
-    isNeteaseConfigured, recordTrackPlaylist, removeTrackPlaylistRecord, getTrackPlaylistId,
-    getSongCommentPage, getNeteaseSongDetail,
-    type NeteasePlaylist,
+    getNeteasePlayInfo, isNeteaseConfigured, getNeteaseSongDetail,
 } from "@/lib/music-service";
 import MusicCommentsPage from "./music-comments";
 import MusicArtistPage from "./music-artist";
@@ -29,6 +30,7 @@ const PLAY_MODE_ICONS: Record<PlayMode, { svg: string; label: string }> = {
         svg: `<path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>`,
         label: "顺序播放",
     },
+    "repeat-all": {svg: `<path d="M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3" stroke="currentColor" stroke-width="1.5" fill="none"/>`,label:"全部循环"},
     shuffle: {
         svg: `<path d="M18 4l3 3-3 3M18 14l3 3-3 3M3 7h3a5 5 0 0 1 5 5 5 5 0 0 0 5 5h5M21 7h-5a5 5 0 0 0-3.16 1.13M3 17h3a5 5 0 0 0 3.16-1.13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
         label: "随机播放",
@@ -53,18 +55,13 @@ function waveHeights(seedText: string): number[] {
     return heights;
 }
 
-function formatCount(value: number): string {
-    if (!Number.isFinite(value) || value <= 0) return "";
-    if (value >= 100000000) return `${Math.round(value / 10000000) / 10}亿`;
-    if (value >= 10000) return `${Math.round(value / 1000) / 10}万`;
-    return String(value);
-}
 
 type PlayerStyle = "modern" | "vinyl";
 type BodyView = "cover" | "lyrics";
 
 export default function MusicPlayer() {
     const player = useMusicPlayer();
+    useAppBack(player.closeFullPlayer,()=>player.showFullPlayer,28);
     const progressRef = useRef<HTMLDivElement>(null);
     const [isDragging, setIsDragging] = useState(false);
     const [dragTime, setDragTime] = useState(0);
@@ -76,7 +73,6 @@ export default function MusicPlayer() {
     const [artistView, setArtistView] = useState<{ id: number; name: string } | null>(null);
     const [palette, setPalette] = useState<CoverPalette>(DEFAULT_COVER_PALETTE);
     const [bgCfg, setBgCfg] = useState<MusicBgConfig>(() => loadMusicBg());
-    const [commentTotal, setCommentTotal] = useState(0);
     const [showShareSheet, setShowShareSheet] = useState(false);
     const listening = useListenSessions().find(s => !s.endedAt) || null;
     const [listeningNow, setListeningNow] = useState(Date.now());
@@ -185,19 +181,13 @@ export default function MusicPlayer() {
 
     // ── Comment count for current track ──
     const isNeteaseTrack = player.currentTrack?.id?.startsWith("netease_") ?? false;
+    const qqMid=openMusicEnabled()&&player.currentTrack?.id.startsWith("qq_")?(player.currentTrack.platformId||player.currentTrack.id.slice(3)):undefined;
     const neteaseId = isNeteaseTrack ? parseInt(player.currentTrack!.id.replace("netease_", ""), 10) : 0;
 
     useEffect(() => {
-        setCommentTotal(0);
         setShowComments(false);
         setArtistView(null);
-        if (!neteaseId || !isNeteaseConfigured()) return;
-        let cancelled = false;
-        getSongCommentPage(neteaseId, 0, 1).then(page => {
-            if (!cancelled) setCommentTotal(page.total);
-        });
-        return () => { cancelled = true; };
-    }, [neteaseId]);
+    }, [neteaseId,qqMid]);
 
     const getTimeFromEvent = useCallback((clientX: number) => {
         const bar = progressRef.current;
@@ -229,7 +219,7 @@ export default function MusicPlayer() {
     }, [isDragging, getTimeFromEvent, player]);
 
     const cyclePlayMode = useCallback(() => {
-        const modes: PlayMode[] = ["sequence", "shuffle", "repeat-one"];
+        const modes: PlayMode[] = ["sequence", "repeat-all", "shuffle", "repeat-one"];
         const idx = modes.indexOf(player.playMode);
         player.setPlayMode(modes[(idx + 1) % modes.length]);
     }, [player]);
@@ -244,28 +234,10 @@ export default function MusicPlayer() {
     }, [showMusicToast]);
 
     // ── Parse LRC lyrics ──
-    const parsedLyrics = useRef<{ time: number; text: string }[]>([]);
-    const [activeLyricIdx, setActiveLyricIdx] = useState(-1);
-    const lyricsContainerRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-        const lrc = player.currentTrack?.lyrics || "";
-        if (!lrc) {
-            parsedLyrics.current = [];
-            return;
-        }
-        const lines: { time: number; text: string }[] = [];
-        for (const line of lrc.split("\n")) {
-            const match = line.match(/\[(\d+):(\d+(?:\.\d+)?)\](.*)/);
-            if (match) {
-                const mins = parseInt(match[1], 10);
-                const secs = parseFloat(match[2]);
-                lines.push({ time: mins * 60 + secs, text: match[3].trim() });
-            }
-        }
-        lines.sort((a, b) => a.time - b.time);
-        parsedLyrics.current = lines;
-    }, [player.currentTrack?.lyrics]);
+    const parsedLyrics=useMemo(()=>({current:alignMusicLyrics(player.currentTrack?.lyrics||'',player.currentTrack?.translatedLyrics||'')}),[player.currentTrack?.lyrics,player.currentTrack?.translatedLyrics]);
+    const [showChinese,setShowChinese]=useState(true);
+    const [activeLyricIdx,setActiveLyricIdx]=useState(-1);
+    const lyricsContainerRef=useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         const lyrics = parsedLyrics.current;
@@ -293,64 +265,10 @@ export default function MusicPlayer() {
         if (line) player.seek(line.time);
     }, [player]);
 
-    const [liked, setLiked] = useState(false);
-    const [showPlaylistPicker, setShowPlaylistPicker] = useState(false);
-    const [playlists, setPlaylists] = useState<NeteasePlaylist[]>([]);
-    const [loadingPlaylists, setLoadingPlaylists] = useState(false);
-    const [addResult, setAddResult] = useState<{ ok: boolean; message: string } | null>(null);
-
-    // Sync liked state with current track
-    useEffect(() => {
-        setLiked(isNeteaseTrack ? Boolean(getTrackPlaylistId(neteaseId)) : Boolean(player.currentTrack?.liked));
-    }, [player.currentTrack?.id, player.currentTrack?.liked]);
-
-    // Clear add result after 2s
-    useEffect(() => {
-        if (!addResult) return;
-        const t = setTimeout(() => setAddResult(null), 2000);
-        return () => clearTimeout(t);
-    }, [addResult]);
-
-    const handleLike = useCallback(async () => {
-        if (!player.currentTrack) return;
-        const newLiked = !liked;
-        if (newLiked) {
-            // For Netease tracks, open playlist picker to add to a playlist
-            if (isNeteaseTrack && isNeteaseConfigured()) {
-                setShowPlaylistPicker(true);
-                setLoadingPlaylists(true);
-                getUserPlaylists().then(p => { setPlaylists(p); setLoadingPlaylists(false); });
-            } else {
-                setLiked(true);
-                player.setTrackLiked(player.currentTrack.id, true);
-            }
-        } else {
-            // Unlike — remove from Netease playlist if previously added
-            if (isNeteaseTrack && neteaseId) {
-                const pid = getTrackPlaylistId(neteaseId);
-                if (pid) {
-                    const result = await removeTracksFromPlaylist(pid, [neteaseId]);
-                    if (!result.ok) { setAddResult(result); return; }
-                    removeTrackPlaylistRecord(neteaseId);
-                    setAddResult(result);
-                }
-            }
-            setLiked(false);
-            player.setTrackLiked(player.currentTrack.id, false);
-        }
-    }, [liked, player.currentTrack, isNeteaseTrack, neteaseId]);
-
-    const handleAddToPlaylist = useCallback(async (playlist: NeteasePlaylist) => {
-        if (!neteaseId) return;
-        const result = await addTracksToPlaylist(playlist.id, [neteaseId]);
-        if (result.ok) {
-            recordTrackPlaylist(neteaseId, playlist.id);
-            if (player.currentTrack) player.setTrackLiked(player.currentTrack.id, true);
-            setLiked(true);
-        }
-        setAddResult(result);
-        setShowPlaylistPicker(false);
-    }, [neteaseId]);
+    // Cosmetic likes are local to the player; never mutate platform playlists.
+    const [visualLikes,setVisualLikes]=useState<Record<string,boolean>>({});
+    const liked=!!(player.currentTrack&&visualLikes[player.currentTrack.id]);
+    const handleLike=useCallback(()=>{const id=player.currentTrack?.id;if(id)setVisualLikes(prev=>({...prev,[id]:!prev[id]}));},[player.currentTrack?.id]);
 
     const openShare = useCallback(() => setShowShareSheet(true), []);
 
@@ -472,7 +390,7 @@ export default function MusicPlayer() {
                 <div className="mp-titles">
                     <div className="mp-song" {...(view === "lyrics" ? { "data-glow": "" } : {})}>{track.title}</div>
                     <button className="mp-artist" onClick={openArtistPage}>
-                        {track.artist || "未知歌手"}
+                        {track.artist || "未知歌手"} <MusicSourceBadge track={track}/>
                         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="m9 5 7 7-7 7" /></svg>
                     </button>
                 </div>
@@ -480,12 +398,6 @@ export default function MusicPlayer() {
                     <button className="music-player-ctrl-btn mp-top-btn" onClick={togglePlayerStyle} title={playerStyle === "vinyl" ? "切换现代样式" : "切换黑胶样式"}>
                         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
                             <circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none" />
-                        </svg>
-                    </button>
-                    <button className="music-player-ctrl-btn mp-top-btn" onClick={openShare} title="分享音乐或一起听">
-                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                            <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
-                            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
                         </svg>
                     </button>
                 </div>
@@ -505,7 +417,7 @@ export default function MusicPlayer() {
                         </div>
                         <div className="mp-together-lyrics">
                             {hasLyrics ? <div className="mp-lyrics" ref={lyricsContainerRef}>
-                                {parsedLyrics.current.map((line, i) => <div key={i} className="mp-lyric-line" {...(i === activeLyricIdx ? { "data-active": "" } : Math.abs(i - activeLyricIdx) === 1 ? { "data-near": "" } : {})} onClick={e => handleLyricClick(i, e)}>{line.text || " "}</div>)}
+                                {parsedLyrics.current.map((line, i) => <div key={i} className="mp-lyric-line" {...(i === activeLyricIdx ? { "data-active": "" } : Math.abs(i - activeLyricIdx) === 1 ? { "data-near": "" } : {})} onClick={e => handleLyricClick(i, e)}>{line.text || " "}{showChinese&&line.translation&&<small style={{display:"block",fontSize:".63em",opacity:.65,lineHeight:1.6,marginTop:6}}>{line.translation}</small>}</div>)}
                             </div> : <div className="mp-lyrics mp-lyrics-empty"><div className="mp-lyric-line" data-active="">一起听，让音乐替我们说话</div></div>}
                         </div>
                         <button className="mp-together-end" onClick={() => endListenSession("user")}>结束一起听</button>
@@ -523,7 +435,7 @@ export default function MusicPlayer() {
                                             {...(i === activeLyricIdx ? { "data-active": "" } : dist === 1 ? { "data-near": "" } : {})}
                                             onClick={(e) => handleLyricClick(i, e)}
                                         >
-                                            {line.text || " "}
+                                            {line.text || " "}{showChinese&&line.translation&&<small style={{display:"block",fontSize:".63em",opacity:.65,lineHeight:1.6,marginTop:6}}>{line.translation}</small>}
                                         </div>
                                     );
                                 })}
@@ -646,8 +558,8 @@ export default function MusicPlayer() {
             </div>
 
             {/* Social row: like / comments / share */}
-            <div className="mp-social">
-                <button className="mp-social-btn" {...(liked ? { "data-liked": "" } : {})} onClick={handleLike}>
+            <div className="mp-social">{track.translatedLyrics&&<button className="mp-social-btn" onClick={()=>setShowChinese(v=>!v)} aria-pressed={showChinese}><span>译</span><span>{showChinese?"双语":"原文"}</span></button>}
+                <button aria-pressed={liked} className="mp-social-btn" {...(liked ? { "data-liked": "" } : {})} onClick={handleLike}>
                     {liked ? (
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" stroke="none">
                             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
@@ -662,14 +574,14 @@ export default function MusicPlayer() {
                 <button
                     className="mp-social-btn"
                     onClick={() => {
-                        if (!isNeteaseTrack) { showMusicToast("本地歌曲暂无评论区"); return; }
+                        if (!isNeteaseTrack&&!qqMid) { showMusicToast(track.source==="qq"?"QQ 音乐接口暂不支持评论":"本地歌曲暂无评论区"); return; }
                         setShowComments(true);
                     }}
                 >
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
                         <path d="M21 12a8.5 8.5 0 0 1-12.4 7.6L4 21l1.5-4.3A8.5 8.5 0 1 1 21 12z" />
                     </svg>
-                    <span>{commentTotal > 0 ? formatCount(commentTotal) : "评论"}</span>
+                    <span>评论</span>
                 </button>
                 <button className="mp-social-btn" onClick={openShare}>
                     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -729,39 +641,12 @@ export default function MusicPlayer() {
                 </div>
             )}
 
-            {/* Playlist picker overlay */}
-            {showPlaylistPicker && (
-                <div className="music-playlist-picker-overlay" onClick={() => setShowPlaylistPicker(false)}>
-                    <div className="music-playlist-picker" onClick={e => e.stopPropagation()}>
-                        <div className="music-playlist-picker-header">
-                            <span>收藏到歌单</span>
-                            <button className="music-playlist-picker-close" onClick={() => setShowPlaylistPicker(false)}>
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
-                            </button>
-                        </div>
-                        <div className="music-playlist-picker-list">
-                            {loadingPlaylists ? (
-                                <div className="music-playlist-picker-loading">加载歌单...</div>
-                            ) : playlists.length === 0 ? (
-                                <div className="music-playlist-picker-loading">没有找到歌单</div>
-                            ) : playlists.map(pl => (
-                                <button key={pl.id} className="music-playlist-picker-item" onClick={() => handleAddToPlaylist(pl)}>
-                                    <img src={pl.coverUrl} alt="" className="music-playlist-picker-cover" />
-                                    <div className="music-playlist-picker-info">
-                                        <div className="music-playlist-picker-name">{pl.name}</div>
-                                        <div className="music-playlist-picker-count">{pl.trackCount}首</div>
-                                    </div>
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                </div>
-            )}
-
             {/* Comments overlay */}
-            {showComments && neteaseId > 0 && (
+            {showComments && (neteaseId > 0||qqMid) && (
                 <MusicCommentsPage
                     songId={neteaseId}
+                    qqMid={qqMid}
+                    qqNumericId={track.qqExtra?.numericId}
                     title={track.title}
                     artist={track.artist}
                     coverUrl={track.coverUrl}
@@ -779,11 +664,6 @@ export default function MusicPlayer() {
             )}
 
             {/* Add result toast */}
-            {addResult && (
-                <div className={`music-toast ${addResult.ok ? "music-toast-ok" : "music-toast-err"}`}>
-                    {addResult.ok ? "✓ " : "✗ "}{addResult.message}
-                </div>
-            )}
 
         </div>
     );

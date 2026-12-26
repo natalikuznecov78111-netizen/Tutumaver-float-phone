@@ -4,7 +4,6 @@ import { formatChatTimestamp } from "./llm-prompt-assembler";
 import type { XiaohongshuComment, XiaohongshuNote } from "./xiaohongshu-types";
 
 const XIAOHONGSHU_EVENT_PREFIX = "ai_phone_xiaohongshu_events_";
-const MAX_EVENTS_PER_CHARACTER = 120;
 
 registerDynamicPrefix(XIAOHONGSHU_EVENT_PREFIX);
 
@@ -13,6 +12,7 @@ export type XiaohongshuProjectionEntry = {
   timestamp: string;
   content: string;
   noteId?: string;
+  memoryBatchId?:string;
   commentId?: string;
   sourceKeys?: string[];
 };
@@ -30,6 +30,7 @@ type RecordXiaohongshuCommentEventInput = {
   comment: XiaohongshuComment;
   liked?: boolean;
   saved?: boolean;
+  memoryBatchId?:string;
 };
 
 type RecordXiaohongshuReplyEventInput = {
@@ -38,6 +39,7 @@ type RecordXiaohongshuReplyEventInput = {
   note: XiaohongshuNote;
   comment: XiaohongshuComment;
   targetComment?: XiaohongshuComment;
+  memoryBatchId?:string;
 };
 
 type RecordXiaohongshuFollowUserEventInput = {
@@ -95,8 +97,7 @@ function loadEvents(characterId: string): XiaohongshuProjectionEntry[] {
 function saveEventsByKey(key: string, events: XiaohongshuProjectionEntry[]): void {
   if (typeof window === "undefined") return;
   const compacted = [...events]
-    .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
-    .slice(-MAX_EVENTS_PER_CHARACTER);
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
   kvSet(key, JSON.stringify(compacted));
 }
 
@@ -134,11 +135,12 @@ export function recordXiaohongshuPostEvent(input: RecordXiaohongshuPostEventInpu
   const time = formatChatTimestamp(timestamp);
   const characterName = cleanEventText(input.characterName, 80) || "角色";
   const title = noteTitle(input.note);
-  const body = cleanEventText(input.note.body, 500);
+  const body = String(input.note.body||'').trim();
   const image = imageText(input.note);
 
   upsertEvent(input.characterId, {
     id: `xiaohongshu_post_${input.note.id}`,
+    memoryBatchId:input.note.id,
     noteId: input.note.id,
     timestamp,
     content: `[小红书 ${time}] ${characterName}在小红书发布了一篇笔记，标题：“${title}”。正文：“${body}”。图片：“${image}”。`,
@@ -152,10 +154,11 @@ export function recordXiaohongshuCommentEvent(input: RecordXiaohongshuCommentEve
   const characterName = cleanEventText(input.characterName, 80) || "角色";
   const authorLabel = formatAuthorLabel(input.note.source, input.note.authorName, "小红书用户");
   const title = noteTitle(input.note);
-  const body = cleanEventText(input.comment.text, 360);
+  const body = String(input.comment.text||'').trim();
 
   upsertEvent(input.characterId, {
     id: `xiaohongshu_comment_${input.comment.id}`,
+    memoryBatchId:input.memoryBatchId||input.comment.id,
     noteId: input.note.id,
     commentId: input.comment.id,
     timestamp,
@@ -172,11 +175,12 @@ export function recordXiaohongshuReplyEvent(input: RecordXiaohongshuReplyEventIn
     ? formatAuthorLabel(input.targetComment.authorType, input.targetComment.authorName, "某人")
     : formatAuthorLabel(undefined, input.comment.replyTo, "某人");
   const title = noteTitle(input.note);
-  const targetBody = cleanEventText(input.targetComment?.text, 360);
-  const body = cleanEventText(input.comment.text, 360);
+  const targetBody = String(input.targetComment?.text||'').trim();
+  const body = String(input.comment.text||'').trim();
 
   upsertEvent(input.characterId, {
     id: `xiaohongshu_reply_${input.comment.id}`,
+    memoryBatchId:input.memoryBatchId||input.comment.id,
     noteId: input.note.id,
     commentId: input.comment.id,
     timestamp,

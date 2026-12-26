@@ -1,10 +1,12 @@
+import { loadCharacters } from "./character-storage";
+import { isSupportingCharacter } from "./character-types";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { getActiveCalendarBusy } from "./chat-busy-hold";
 import { loadChatMessages, loadChatSessions } from "./chat-storage";
 import { loadSms } from "./sms-storage";
 import { loadPhoneState } from "./phone-storage";
 export type ContactChannel = "chat" | "sms" | "phone" | "request";
-export type CommunicationOptions = { excludedCharacterIds?: string[]; busyEnabled: boolean; busyCharacterIds: string[]; proactiveCharacterIds: string[]; callbackCharacterIds: string[] };
+export type CommunicationOptions = { excludedCharacterIds?: string[]; includedSupportingCharacterIds?:string[]; busyEnabled: boolean; busyCharacterIds: string[]; proactiveCharacterIds: string[]; callbackCharacterIds: string[] };
 export type CommunicationPolicy = { sms: CommunicationOptions; phone: CommunicationOptions };
 const KEY = "ai_phone_communication_policy_v1";
 const RUN_KEY = "ai_phone_communication_runtime_v1";
@@ -37,5 +39,13 @@ let activeCallCharacter:string|null=null;
 export function setCommunicationCallActive(characterId:string|null){activeCallCharacter=characterId;}
 export function isCommunicationCallActive(characterId:string){return activeCallCharacter===characterId;}
 
-/** Missing field keeps existing contacts on upgrade; exclusions never delete histories. */
-export function communicationContactEnabled(channel:"sms"|"phone",characterId:string){return !loadCommunicationPolicy()[channel].excludedCharacterIds?.includes(characterId);}
+/** New supporting cards require explicit enrollment. Existing conversations and configured roles keep access. */
+export function communicationContactEnabled(channel:"sms"|"phone",characterId:string){
+ const options=loadCommunicationPolicy()[channel];
+ if(options.excludedCharacterIds?.includes(characterId))return false;
+ const card=loadCharacters().find(c=>c.id===characterId);
+ if(!card||!isSupportingCharacter(card))return true;
+ if(options.includedSupportingCharacterIds?.includes(characterId)||options.busyCharacterIds.includes(characterId)||options.proactiveCharacterIds.includes(characterId)||options.callbackCharacterIds.includes(characterId))return true;
+ if(channel==="phone")return loadPhoneState().calls.some(c=>c.characterId===characterId);
+ const sms=loadSms();return sms.threads.some(t=>t.characterId===characterId&&sms.messages.some(m=>m.threadId===t.id));
+}

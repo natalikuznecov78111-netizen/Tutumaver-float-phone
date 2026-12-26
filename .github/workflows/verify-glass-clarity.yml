@@ -1,0 +1,42 @@
+name: Verify glass clarity material without APK signing
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/verify-glass-clarity.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Glass clarity and UI regression
+        run: |
+          node <<'JS'
+          const fs=require('fs'),ts=require('typescript'),assert=require('node:assert/strict');
+          const src=fs.readFileSync('lib/glass-material.ts','utf8');
+          const js=ts.transpileModule(src,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+          const m={exports:{}};new Function('module','exports',js)(m,m.exports);
+          const f=m.exports.glassMaterialFill;
+          const pct=s=>Number(/ ([\d.]+)%, transparent\)/.exec(s)?.[1]);
+          assert.equal(f({},false),null);
+          assert.equal(pct(f({'--widget-glass-tint':'20%'},false)),20);
+          assert(Math.abs(pct(f({'--widget-glass-clarity':'100%'},false))-2)<1e-7);
+          const ui=fs.readFileSync('components/phone-theme-app.tsx','utf8');
+          assert(ui.includes('min:-30,max:30,initial:22')&&ui.includes('glass-saturation-swatch'));
+          for(const p of ['styles/phone-shell.css','styles/widgets.css','components/desktop-shell.tsx'])
+            assert(fs.readFileSync(p,'utf8').includes('--widget-glass-haze-start'),p);
+          console.log('PASS original tint, clear-side mode, centred slider, saturation sample and live material');
+          JS
+      - name: TypeScript
+        run: npx tsc --noEmit
+      - name: Vite mobile resource compilation only
+        run: npm run android:web

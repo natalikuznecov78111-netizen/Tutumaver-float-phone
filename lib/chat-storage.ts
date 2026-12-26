@@ -1,3 +1,8 @@
+import { prepareImageBatchTextRows, usesStoredTextForImageBatch, type ImageBatchScope, type ImageBatchTextPatch } from "./chat-image-batch-edit";
+import {loadChatNightMode} from "./chat-appearance";
+import {commitChatMemory} from "./chat-memory-commit";
+import { rememberReceivedSticker } from "./custom-sticker-storage";
+import { splitBilingualText } from "./bilingual-text";
 import { autoArchiveEndedCall } from './chat-call-archives';
 import { withoutFaceActionQuote } from './chat-face-to-face';
 import { chatGiftSourceLabel } from './chat-gift-label';
@@ -135,6 +140,8 @@ export type NativeToolCallRecord = { id: string; name: string; args: Record<stri
 export type NativeToolResultRecord = { toolCallId: string; name: string; content: string };
 
 export type ChatMessage = {
+    /** Ephemeral prompt input; ordinary stored history never carries this flag. */
+    offlineCurrentInput?: true;
     faceToFaceMode?: true;
     faceToFaceKind?: "speech" | "action";
     id: string;
@@ -149,6 +156,7 @@ export type ChatMessage = {
     responseRoundId?: string; // Group-chat whole-round id shared across all bubbles in one assistant turn
     toolExecutionId?: string; // Links visible tool attachments to their persisted tool result
     editableResponseText?: string; // Processed text shown in the reply editor
+    imageBatchTextEdited?: true; // Stored text is authoritative; never re-render this batch from old raw directives.
     isRetracted?: boolean;
     mediaType?: "image" | "audio" | "video"
         | "red_packet" | "transfer" | "location"
@@ -336,6 +344,9 @@ export type ChatMessage = {
         twitterPostSnapshot?:import("./twitter-storage").TwitterSnapshot;
         browserVideoSnapshot?:import("./browser-video-share").BrowserVideoSnapshot;
         browserShareOperationId?:string;
+        browserShareFollowupId?:string;
+        ytbVideoId?:string;
+        ytbVideoSnapshot?:import("./ytb-video-storage").VideoSnapshot;
         cityDiarySnapshot?: {id?:string;createdAt?:string;translation?:string;title:string;text:string;handle:string;photos?:string[];photoDescriptions?:string[]};
         snapshotImageUrls?: string[]; // Resolved only on the model-request copy.
         snapshotVisionOmitted?: boolean;
@@ -437,6 +448,7 @@ export type ChatAppSettings = {
     globalUserVoiceConfigId?: string;
     /** 私聊背景默认值；单独会话背景优先 */
     globalChatBackgroundImage?: string;
+    globalChatNightBackgroundImage?: string;
     /** 聊天室 CSS 默认值；单独会话 CSS 优先，主页外观 CSS 优先级最低 */
     globalChatCustomCSS?: string;
     /** 全局私聊的邀请见面卡片输出契约与沙盒渲染。 */
@@ -533,9 +545,10 @@ export function resolveChatUserAvatar(
 }
 
 /** 聊天背景：单独会话 > 全局聊天信息，私聊与群聊通用。 */
-export function resolveChatBackgroundImage(session: Pick<ChatSession, "backgroundImage" | "isGroup"> | null | undefined): string {
+export function resolveChatBackgroundImage(session: Pick<ChatSession, "backgroundImage" | "isGroup"> | null | undefined, night = loadChatNightMode()): string {
     if (session?.backgroundImage) return session.backgroundImage;
-    return loadChatAppSettings().globalChatBackgroundImage || "";
+    const settings = loadChatAppSettings();
+    return (night && settings.globalChatNightBackgroundImage) || settings.globalChatBackgroundImage || "";
 }
 
 /** 会话是否开启线上流式生成（默认关；按会话独立控制，单聊/群聊都生效） */
@@ -1614,9 +1627,15 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
         }
     }
 
+    if (newMsg.role === "user" && newMsg.mediaType === "sticker" && newMsg.status !== "rejected" && paymentSession) {
+        const recipients = paymentSession.isGroup ? paymentSession.participantIds || [] : [paymentSession.contactId];
+        rememberReceivedSticker(recipients, newMsg.mediaData?.label || newMsg.content, newMsg.mediaData?.stickerUrl);
+    }
+    const memoryPrevious=[..._messagesCache].reverse().find(m=>m.sessionId===newMsg.sessionId&&["user","assistant"].includes(m.role)&&!["failed","sending","rejected"].includes(m.status||"")&&!m.isRetracted);
+    const memoryUser=[..._messagesCache].reverse().find(m=>m.sessionId===newMsg.sessionId&&m.role==="user"&&!m.isRetracted);
     _messagesCache.push(newMsg);
-    dbPutMessage(newMsg);
-    // Automatic archiving is text-only and separate from AI context.
+    dbPutMessage(newMsg,()=>commitChatMemory(newMsg,_sessionsCache.find(s=>s.id===newMsg.sessionId),memoryPrevious,memoryUser?.id));
+    // Automatic call archiving saves a separate text-only snapshot, not a chat or memory event.
     if (newMsg.mediaData?.callEvent === "end" || /(?:挂断了|拒绝了|取消了)(?:群)?(?:语音|视频)通话|(?:语音|视频)通话已结束/.test(newMsg.content)) {
         autoArchiveEndedCall(newMsg, _messagesCache);
     }
@@ -2516,6 +2535,100 @@ export function replaceMessageWithParts(
     return getSortedSessionMessages(original.sessionId).filter(msg => newIds.has(msg.id));
 }
 
+// Reuse a saved voice only when its actual spoken original and speaker still match.
+function makeEditedVoiceReuse(previous: ChatMessage[]) {
+    const used = new Set<string>();
+    return (part: Pick<ChatMessage, "content" | "mediaType" | "mediaData" | "senderCharacterId">): Partial<ChatMessage> => {
+        if (part.mediaType !== "audio") return {};
+        const label = part.mediaData?.label || part.content;
+        const speech = splitBilingualText(label)?.original || label;
+        const old = previous.find(row => row.mediaType === "audio" && !!row.mediaUrl && !used.has(row.id)
+            && row.senderCharacterId === part.senderCharacterId
+            && (splitBilingualText(row.mediaData?.label || row.content)?.original || row.mediaData?.label || row.content) === speech
+            && (!row.mediaData?.synthesizedFromText || row.mediaData.synthesizedFromText === speech));
+        if (!old) return {};
+        used.add(old.id);
+        return { mediaUrl: old.mediaUrl, mediaData: { ...part.mediaData, synthesizedFromText: speech,
+            voiceDuration: old.mediaData?.voiceDuration, voiceTextExpanded: old.mediaData?.voiceTextExpanded } };
+    };
+}
+
+/** Update only the selected bilingual message and its corresponding editable source.
+ * Reject ambiguous repeated text rather than replacing another bubble.
+ */
+export function updateChatMessageTranslation(messageId: string, expected: string, translated: string): ChatMessage[] {
+    const target = _messagesCache.find(m => m.id === messageId);
+    if (!target || target.isRetracted) throw new Error("消息已不存在");
+    const current = target.mediaType === "audio" ? target.mediaData?.label || target.content : target.content;
+    if (current !== expected) throw new Error("消息已修改，请重新翻译");
+    const original = splitBilingualText(current)?.original || current;
+    const next = original + " | " + translated;
+    const replaceSource = (source: string | undefined) => {
+        if (!source) return source;
+        const at = source.indexOf(current);
+        if (at < 0 || source.indexOf(current, at + current.length) >= 0)
+            throw new Error("无法唯一定位原始回复，请使用编辑回复修改译文");
+        return source.slice(0, at) + next + source.slice(at + current.length);
+    };
+    const raw = replaceSource(target.rawResponseText);
+    const round = replaceSource(target.editableResponseText);
+    const changed: ChatMessage[] = [];
+    for (const row of _messagesCache) {
+        if (row.sessionId !== target.sessionId) continue;
+        let updated = row;
+        if (target.responseBatchId && row.responseBatchId === target.responseBatchId && row.rawResponseText === target.rawResponseText && raw !== row.rawResponseText)
+            updated = {...updated, rawResponseText: raw};
+        if (target.responseRoundId && row.responseRoundId === target.responseRoundId && row.editableResponseText === target.editableResponseText && round !== row.editableResponseText)
+            updated = {...updated, editableResponseText: round};
+        if (row.id === target.id) updated = target.mediaType === "audio"
+            ? {...updated, mediaData: {...updated.mediaData, label: next}}
+            : {...updated, content: next};
+        if (updated !== row) changed.push(updated);
+    }
+    const byId = new Map(changed.map(row => [row.id,row]));
+    _messagesCache = _messagesCache.map(row => byId.get(row.id) || row);
+    dbPutMessages(changed);
+    const sessions = loadChatSessions();
+    const session = sessions.find(row => row.id === target.sessionId);
+    if (session?.lastMessageId === target.id) {
+        session.lastMessagePreview = getChatMessagePreview(byId.get(target.id)!);
+        saveChatSessions(sessions);
+    }
+    return changed;
+}
+
+/** Commit text-only changes as a single Dexie transaction, without ever
+ * including any current photo, album reference or generation state in the write. */
+export async function saveImageBatchText(scope: ImageBatchScope, patches: readonly ImageBatchTextPatch[]): Promise<ChatMessage[]> {
+    const proposed = prepareImageBatchTextRows(_messagesCache, scope, patches);
+    if (!proposed.length) return [];
+    const changed = await chatDb.transaction("rw", chatDb.messages, async () => {
+        const stored = await chatDb.messages.bulkGet(patches.map(patch => patch.id));
+        const latest = prepareImageBatchTextRows(stored.filter((row): row is ChatMessage => !!row), scope, patches);
+        await chatDb.messages.bulkPut(latest);
+        return latest;
+    });
+    const byId = new Map(changed.map(row => [row.id, row]));
+    // Merge only these two fields. A photo retry, read status update, or other
+    // media completion that landed while the write was pending is left alone.
+    _messagesCache = _messagesCache.map(row => {
+        const patch = byId.get(row.id);
+        return patch && !row.isRetracted ? { ...row, content: patch.content, imageBatchTextEdited: true } : row;
+    });
+    const last = getLastVisibleSessionMessage(scope.sessionId);
+    if (last && byId.has(last.id)) {
+        const sessions = loadChatSessions();
+        const session = sessions.find(item => item.id === scope.sessionId);
+        if (session?.lastMessageId === last.id) {
+            session.lastMessagePreview = getChatMessagePreview(last);
+            saveChatSessions(sessions);
+        }
+    }
+    for (const row of changed) emitChatPluginEvent("message.updated", { id: row.id, patch: { content: row.content } });
+    if (typeof window !== "undefined" && changed.length) window.dispatchEvent(new CustomEvent("chat-messages-updated", {detail:{sessionId:scope.sessionId}}));
+    return changed;
+}
+
 export function replaceResponseBatchWithParts(
     sessionId: string,
     responseBatchId: string,
@@ -2542,7 +2655,7 @@ export function replaceResponseBatchWithParts(
     const batchMessages = _loadAllMessages()
         .filter(m => m.sessionId === sessionId && m.responseBatchId === responseBatchId)
         .sort(compareChatMessages);
-    if (batchMessages.length === 0) return [];
+    if (batchMessages.length === 0 || usesStoredTextForImageBatch(batchMessages)) return [];
 
     const firstMessage = batchMessages[0];
     const baseOrder = getStableMessageOrder(firstMessage) ?? getNextMessageOrder(sessionId);
@@ -2554,6 +2667,7 @@ export function replaceResponseBatchWithParts(
     dbDeleteMessagesByIds(deletedIds);
 
     const baseTime = new Date(firstMessage.createdAt).getTime();
+    const reuseEditedVoice = makeEditedVoiceReuse(batchMessages);
     const visibleMessages: ChatMessage[] = parts.map((part, index) => ({
         id: createMessageId(),
         sessionId,
@@ -2564,6 +2678,7 @@ export function replaceResponseBatchWithParts(
         mediaType: part.mediaType,
         origin: firstMessage.origin,
         mediaData: part.mediaData,
+        ...reuseEditedVoice({ ...part, senderCharacterId: firstMessage.senderCharacterId }),
         status: firstMessage.status,
         createdAt: new Date(baseTime + index).toISOString(),
         order: baseOrder + index * 0.001,
@@ -2672,7 +2787,7 @@ export function replaceGroupResponseRound(
     const roundMessages = _loadAllMessages()
         .filter(m => m.sessionId === sessionId && m.responseRoundId === responseRoundId)
         .sort(compareChatMessages);
-    if (roundMessages.length === 0) return [];
+    if (roundMessages.length === 0 || usesStoredTextForImageBatch(roundMessages)) return [];
 
     const firstMessage = roundMessages[0];
     const baseOrder = getStableMessageOrder(firstMessage) ?? getNextMessageOrder(sessionId);
@@ -2684,6 +2799,7 @@ export function replaceGroupResponseRound(
     dbDeleteMessagesByIds(deletedIds);
 
     const baseTime = new Date(firstMessage.createdAt).getTime();
+    const reuseEditedVoice = makeEditedVoiceReuse(roundMessages);
     const newMessages: ChatMessage[] = messages.map((msg, index) => ({
         id: createMessageId(),
         sessionId,
@@ -2694,6 +2810,7 @@ export function replaceGroupResponseRound(
         mediaType: msg.mediaType,
         origin: firstMessage.origin,
         mediaData: msg.mediaData,
+        ...reuseEditedVoice(msg),
         status: firstMessage.status,
         createdAt: new Date(baseTime + index).toISOString(),
         order: baseOrder + index * 0.001,
@@ -2789,3 +2906,6 @@ export function getLatestCharacterStateValues(
 
     return candidates[0]?.stateValues || [];
 }
+
+
+

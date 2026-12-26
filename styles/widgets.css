@@ -76,28 +76,27 @@
 }
 
 /* Base Effects overrides for widgets (应用到内部卡片实体) */
-.phone-shell[data-widget-effect="glass"] .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill) {
+:is(.phone-shell[data-widget-effect="glass"],.theme-glass-preview) .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill) {
   background:
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.26),
+      rgba(255, 255, 255, var(--widget-glass-haze-start, .10)),
       color-mix(in srgb, var(--c-home-pink, #f8bbd0) 5%, transparent),
-      rgba(255, 255, 255, 0.1)),
-    color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) 44%, transparent);
+      rgba(255, 255, 255, var(--widget-glass-haze-end, .04))),
+    var(--widget-glass-fill,color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) var(--widget-glass-tint, 20%), transparent));
   position: relative;
   overflow: hidden;
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(var(--widget-glass-blur, 22px)) saturate(var(--widget-glass-saturation, 160%));
+  -webkit-backdrop-filter: blur(var(--widget-glass-blur, 22px)) saturate(var(--widget-glass-saturation, 160%));
   box-shadow:
-    inset 0 1px 2px rgba(255, 255, 255, 0.38),
+    inset 0 1px 2px rgba(255, 255, 255, .15),
     inset 0 -1px 1px rgba(255, 255, 255, 0.05),
     0 8px 32px rgb(0 0 0 / calc(0.14 * var(--desktop-shadow-strength, 0))),
     0 0 22px color-mix(in srgb, var(--c-home-pink, #f8bbd0) 8%, transparent);
   isolation: isolate;
   transform: translateZ(0);
-  will-change: transform;
 }
 
-.phone-shell[data-widget-effect="glass"] .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill)::before {
+:is(.phone-shell[data-widget-effect="glass"],.theme-glass-preview) .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill)::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -106,26 +105,26 @@
   background:
     linear-gradient(90deg,
       transparent 8%,
-      rgba(255, 255, 255, 0.4) 50%,
-      transparent 92%) top 0 left 5% / 90% 3px no-repeat,
+      rgba(255, 255, 255, var(--widget-glass-highlight, .25)) 50%,
+      transparent 92%) top 0 left 5% / 90% 1px no-repeat,
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.25) 0%,
-      rgba(255, 255, 255, 0.08) 42%,
+      rgba(255, 255, 255, .10) 0%,
+      rgba(255, 255, 255, .03) 42%,
       transparent 74%);
   mix-blend-mode: screen;
 }
 
-.phone-shell[data-widget-effect="glass"] .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill)::after {
+:is(.phone-shell[data-widget-effect="glass"],.theme-glass-preview) .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill)::after {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 2px;
+  padding: var(--widget-glass-edge, 1px);
   pointer-events: none;
   z-index: 2;
   background:
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.65),
+      rgba(255, 255, 255, var(--widget-glass-highlight, .25)),
       rgba(255, 255, 255, 0.12) 40%,
       rgba(255, 255, 255, 0.08) 62%,
       rgba(255, 255, 255, 0.15));
@@ -137,8 +136,8 @@
 }
 
 .phone-shell[data-glass-pass="1"][data-widget-effect="glass"] .widget-glass:not(.widget-freestyle) > div:not(.wg-ios-menu):not(.wg-large-time):not(.wg-mood-pill) {
-  backdrop-filter: blur(22.01px) saturate(140%);
-  -webkit-backdrop-filter: blur(22.01px) saturate(140%);
+  backdrop-filter: blur(calc(var(--widget-glass-blur, 22px) + .01px)) saturate(var(--widget-glass-saturation, 160%));
+  -webkit-backdrop-filter: blur(calc(var(--widget-glass-blur, 22px) + .01px)) saturate(var(--widget-glass-saturation, 160%));
 }
 
 /* Interaction-time downgrade: while the desktop is busy adding/dragging widgets,
@@ -162,7 +161,17 @@
   display: none !important;
 }
 
-.phone-shell[data-widget-effect="transparent"] .widget-glass > div:not(.wg-ios-menu) {
+/* Shared material parameters inherit from the active theme. */
+.phone-shell[data-glass-busy="1"][data-widget-effect="glass"] :is(.wg-ios-menu, .wg-mood-bubble) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  will-change: auto !important;
+}
+.phone-shell[data-glass-busy="1"][data-widget-effect="glass"] .wg-ios-menu::before {
+  display: none !important;
+}
+
+.phone-shell[data-widget-effect="transparent"] .widget-glass:not(.theme-glass-preview .widget-glass) > div:not(.wg-ios-menu) {
   /* background: transparent !important; */
   box-shadow: none !important;
   border: none !important;
@@ -1784,20 +1793,19 @@
   height: fit-content;
   background:
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.26),
+      rgba(255, 255, 255, var(--widget-glass-haze-start, .10)),
       color-mix(in srgb, var(--c-home-pink, #f8bbd0) 5%, transparent),
-      rgba(255, 255, 255, 0.1)),
-    color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) 44%, transparent);
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
+      rgba(255, 255, 255, var(--widget-glass-haze-end, .04))),
+    var(--widget-glass-fill,color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) var(--widget-glass-tint, 20%), transparent));
+  backdrop-filter: blur(var(--widget-glass-blur, 22px)) saturate(var(--widget-glass-saturation, 160%));
+  -webkit-backdrop-filter: blur(var(--widget-glass-blur, 22px)) saturate(var(--widget-glass-saturation, 160%));
   box-shadow:
-    inset 0 1px 2px rgba(255, 255, 255, 0.38),
+    inset 0 1px 2px rgba(255, 255, 255, .15),
     inset 0 -1px 1px rgba(255, 255, 255, 0.05),
     0 8px 32px rgb(0 0 0 / calc(0.14 * var(--desktop-shadow-strength, 0))),
     0 0 22px color-mix(in srgb, var(--c-home-pink, #f8bbd0) 8%, transparent);
   isolation: isolate;
   transform: translateZ(0);
-  will-change: transform;
 }
 
 .phone-shell[data-widget-effect="glass"] .wg-ios-menu::before {
@@ -1810,11 +1818,11 @@
   background:
     linear-gradient(90deg,
       transparent 8%,
-      rgba(255, 255, 255, 0.4) 50%,
-      transparent 92%) top 0 left 5% / 90% 3px no-repeat,
+      rgba(255, 255, 255, var(--widget-glass-highlight, .25)) 50%,
+      transparent 92%) top 0 left 5% / 90% 1px no-repeat,
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.25) 0%,
-      rgba(255, 255, 255, 0.08) 42%,
+      rgba(255, 255, 255, .10) 0%,
+      rgba(255, 255, 255, .03) 42%,
       transparent 74%);
   mix-blend-mode: screen;
 }
@@ -1824,12 +1832,12 @@
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 2px;
+  padding: var(--widget-glass-edge, 1px);
   pointer-events: none;
   z-index: 3;
   background:
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.65),
+      rgba(255, 255, 255, var(--widget-glass-highlight, .25)),
       rgba(255, 255, 255, 0.12) 40%,
       rgba(255, 255, 255, 0.08) 62%,
       rgba(255, 255, 255, 0.15));
@@ -1851,12 +1859,12 @@
 }
 
 .phone-shell[data-widget-effect="glass"] .wg-ios-menu svg rect[style*="--c-home-card"] {
-  fill: color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) 38%, transparent) !important;
+  fill: var(--widget-glass-fill,color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) var(--widget-glass-tint, 20%), transparent)) !important;
 }
 
 .phone-shell[data-glass-pass="1"][data-widget-effect="glass"] .wg-ios-menu {
-  backdrop-filter: blur(22.01px) saturate(140%);
-  -webkit-backdrop-filter: blur(22.01px) saturate(140%);
+  backdrop-filter: blur(calc(var(--widget-glass-blur, 22px) + .01px)) saturate(var(--widget-glass-saturation, 160%));
+  -webkit-backdrop-filter: blur(calc(var(--widget-glass-blur, 22px) + .01px)) saturate(var(--widget-glass-saturation, 160%));
 }
 
 
@@ -2310,26 +2318,25 @@
 .phone-shell[data-widget-effect="glass"] .wg-mood-bubble {
   background:
     linear-gradient(135deg,
-      rgba(255, 255, 255, 0.26),
+      rgba(255, 255, 255, var(--widget-glass-haze-start, .10)),
       color-mix(in srgb, var(--c-home-pink, #f8bbd0) 5%, transparent),
-      rgba(255, 255, 255, 0.1)),
-    color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) 44%, transparent);
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
+      rgba(255, 255, 255, var(--widget-glass-haze-end, .04))),
+    var(--widget-glass-fill,color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) var(--widget-glass-tint, 20%), transparent));
+  backdrop-filter: blur(var(--widget-glass-blur, 22px)) saturate(var(--widget-glass-saturation, 160%));
+  -webkit-backdrop-filter: blur(var(--widget-glass-blur, 22px)) saturate(var(--widget-glass-saturation, 160%));
   box-shadow:
-    inset 0 1px 2px rgba(255, 255, 255, 0.38),
+    inset 0 1px 2px rgba(255, 255, 255, .15),
     inset 0 -1px 1px rgba(255, 255, 255, 0.05),
     inset 0 0 0 1.5px rgba(255, 255, 255, 0.12),
     0 8px 32px rgb(0 0 0 / calc(0.14 * var(--desktop-shadow-strength, 0))),
     0 0 18px color-mix(in srgb, var(--c-home-pink, #f8bbd0) 8%, transparent);
   isolation: isolate;
   transform: translateZ(0);
-  will-change: transform;
 }
 
 .phone-shell[data-glass-pass="1"][data-widget-effect="glass"] .wg-mood-bubble {
-  backdrop-filter: blur(22.01px) saturate(140%);
-  -webkit-backdrop-filter: blur(22.01px) saturate(140%);
+  backdrop-filter: blur(calc(var(--widget-glass-blur, 22px) + .01px)) saturate(var(--widget-glass-saturation, 160%));
+  -webkit-backdrop-filter: blur(calc(var(--widget-glass-blur, 22px) + .01px)) saturate(var(--widget-glass-saturation, 160%));
 }
 
 /* 用作边框描边的底下大一圈的三角 */
@@ -2363,7 +2370,7 @@
 }
 
 .phone-shell[data-widget-effect="glass"] .wg-mood-bubble::after {
-  border-top-color: color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) 48%, transparent);
+  border-top-color: var(--widget-glass-fill,color-mix(in srgb, var(--c-home-card, rgba(255, 255, 255, 0.85)) var(--widget-glass-tint, 20%), transparent));
   filter: drop-shadow(0 1px 1px rgba(255, 255, 255, 0.2));
 }
 
@@ -3586,3 +3593,28 @@
   align-items: center;
   justify-content: center;
 }
+
+/* Apple player (2x4); other music widget layouts remain independent. */
+.wg-apple-music{box-sizing:border-box;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:12px;padding:10px;align-items:center;min-width:0;overflow:hidden}
+.wg-apple-cover{display:grid;place-items:center;justify-self:center;width:100%;height:auto;aspect-ratio:1;max-height:100%;min-width:0;overflow:hidden;border:0;padding:0;border-radius:14px;background:var(--c-home-border);color:var(--c-home-text);box-shadow:0 3px 10px #0002}
+.wg-apple-cover img{width:100%;height:100%;display:block;object-fit:cover}
+.wg-apple-music .wg-music-info{min-width:0;gap:5px;justify-content:center;overflow:hidden}
+.wg-apple-music .wg-music-title{font-size:calc(14px*var(--app-text-scale,1));font-weight:600;line-height:1.25}
+.wg-apple-music .wg-music-artist{font-size:calc(11px*var(--app-text-scale,1));line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.65}
+.wg-apple-music .wg-music-progress{margin:2px 0 0;gap:4px}
+.wg-apple-music .wg-music-times{font-size:calc(10px*var(--app-text-scale,1));line-height:1.2;font-variant-numeric:tabular-nums;opacity:.65}
+.wg-apple-music .wg-music-bar{height:4px;border-radius:999px}
+.wg-apple-music .wg-music-bar-fill{opacity:.75}
+.wg-apple-music .wg-music-controls{display:grid;grid-template-columns:1fr 1.2fr 1fr;gap:0;justify-items:center;opacity:1;min-width:0}
+.wg-apple-music .wg-music-controls button{border:0;background:none;color:inherit;display:grid;place-items:center;min-width:0;width:100%;height:30px;padding:0;border-radius:8px}
+.wg-apple-music .wg-music-controls button:active{background:var(--c-home-border)}
+.wg-apple-music .wg-music-play-btn svg{width:24px;height:24px}
+.widget-preview-mode .wg-apple-music{gap:6px;padding:6px}
+.widget-preview-mode .wg-apple-music .wg-music-info{gap:2px}
+
+/* Original tutu HTML remains sandboxed; glass lives behind the transparent iframe. */
+.tutu-widget-glass{isolation:isolate;backdrop-filter:blur(var(--widget-glass-blur,22px)) saturate(var(--widget-glass-saturation,160%));-webkit-backdrop-filter:blur(var(--widget-glass-blur,22px)) saturate(var(--widget-glass-saturation,160%));box-shadow:inset 0 0 0 var(--widget-glass-edge,1px) rgba(255,255,255,var(--widget-glass-highlight,.25));background:var(--widget-glass-fill,color-mix(in srgb,var(--c-home-card,#fff) var(--widget-glass-tint,20%),transparent));border-radius:var(--widget-radius,18px)}
+.tutu-widget-glass iframe{position:relative;display:block;background:transparent}
+.tutu-widget-glass-square{border-radius:7.5%}
+.phone-shell[data-glass-busy="1"] .tutu-widget-glass{backdrop-filter:none;-webkit-backdrop-filter:none}
+

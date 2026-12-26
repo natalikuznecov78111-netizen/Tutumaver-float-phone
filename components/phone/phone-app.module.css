@@ -57,12 +57,13 @@
 
 /* Connected calls render outside .app; inherit the same phone-wide font. */
 .callScreen,.callScreen button,.callScreen input,.app button,.app input,.app select,.app textarea{font-family:var(--app-font-family,inherit)}
-.otherContacts{margin-top:20px}.otherContacts summary{display:flex;align-items:center;justify-content:space-between;padding:15px 0;color:#8e8e93;font-size:14px;cursor:pointer;list-style:none;border-bottom:1px solid #e5e5ea}.otherContacts summary::after{content:"⌄";margin-left:10px}.otherContacts[open] summary::after{transform:rotate(180deg)}.otherContacts summary span{margin-left:auto;font-size:12px}
+.otherContacts{margin-top:20px}.otherContacts summary{display:flex;align-items:center;justify-content:space-between;padding:15px 0;color:#8e8e93;font-size:calc(14px * var(--app-text-scale,1));cursor:pointer;list-style:none;border-bottom:1px solid #e5e5ea}.otherContacts summary::after{content:"⌄";margin-left:10px}.otherContacts[open] summary::after{transform:rotate(180deg)}.otherContacts summary span{margin-left:auto;font-size:calc(12px * var(--app-text-scale,1))}
 /* Build9: independent Phone call layout. */
-.callBackdrop{background-image:none!important;background:#29292c;filter:none;transform:none;inset:0}.callTint{background:linear-gradient(160deg,#ffffff00,#ffffff04 65%,#0002)}.callTop{padding-top:calc(var(--phone-safe-top,48px) + 30px);flex:none}.callTop .callStatus{font-size:calc(25px * var(--app-text-scale,1));color:#aaa;font-weight:550;line-height:1.4;margin:0 0 8px}.callName{font-size:calc(30px * var(--app-text-scale,1));font-weight:500}.callSubtitle{font-size:12px;color:#aaa;margin-top:9px}.callConversation{position:relative;z-index:1;width:100%;flex:1;min-height:0;display:flex;flex-direction:column;padding:18px 20px 10px}.transcript{flex:1;max-height:none;min-height:0;mask-image:none;gap:9px;padding:0;overflow:auto}.line{border-radius:16px 16px 16px 4px;background:#ffffff15;padding:12px 13px;font-size:15px;max-width:90%}.userLine{border-radius:16px 16px 4px 16px;background:#ffffff24}.charLine{background:#ffffff16}.translation{border-top:1px solid #ffffff27;padding-top:7px;margin-top:7px;font-size:12px;line-height:1.6;color:#ddd;opacity:.75}.inputRow{margin-top:12px;flex:none;gap:5px;height:46px}.callControls{position:relative;bottom:auto;left:auto;right:auto;flex:none;width:100%;padding:8px 26px max(27px,env(safe-area-inset-bottom));gap:45px}.sixControls{display:grid;grid-template-columns:repeat(3,1fr);gap:20px 25px;width:100%;max-width:400px;margin:auto}.sixControls>div{display:flex;flex-direction:column;align-items:center;gap:8px}.sixControls span{font-size:12px}.roundBtn{width:65px;height:65px;background:#ffffff19;flex:none;cursor:pointer}.roundBtn[data-active="1"]{background:#fff;color:#29292d}.roundBtn:disabled{opacity:.42;cursor:default}.decline{background:#ff252b}.callWait{font-size:12px;color:#bbb;padding:10px}.callScreen{padding-bottom:0}.sixControls .roundBtn svg{width:25px;height:25px}
+.callBackdrop{background-image:none!important;background:#29292c;filter:none;transform:none;inset:0}.callTint{background:linear-gradient(160deg,#ffffff00,#ffffff04 65%,#0002)}.callTop{padding-top:calc(var(--phone-safe-top,48px) + 30px);flex:none}.callTop .callStatus{font-size:calc(25px * var(--app-text-scale,1));color:#aaa;font-weight:550;line-height:1.4;margin:0 0 8px}.callName{font-size:calc(30px * var(--app-text-scale,1));font-weight:500}.callSubtitle{font-size:calc(12px * var(--app-text-scale,1));color:#aaa;margin-top:9px}.callConversation{position:relative;z-index:1;width:100%;flex:1;min-height:0;display:flex;flex-direction:column;padding:18px 20px 10px}.transcript{flex:1;max-height:none;min-height:0;mask-image:none;gap:9px;padding:0;overflow:auto}.line{border-radius:16px 16px 16px 4px;background:#ffffff15;padding:12px 13px;font-size:calc(15px * var(--app-text-scale,1));max-width:90%}.userLine{border-radius:16px 16px 4px 16px;background:#ffffff24}.charLine{background:#ffffff16}.translation{border-top:1px solid #ffffff27;padding-top:7px;margin-top:7px;font-size:calc(12px * var(--app-text-scale,1));line-height:1.6;color:#ddd;opacity:.75}.inputRow{margin-top:12px;flex:none;gap:5px;height:46px}.callControls{position:relative;bottom:auto;left:auto;right:auto;flex:none;width:100%;padding:8px 26px max(27px,env(safe-area-inset-bottom));gap:45px}.sixControls{display:grid;grid-template-columns:repeat(3,1fr);gap:20px 25px;width:100%;max-width:400px;margin:auto}.sixControls>div{display:flex;flex-direction:column;align-items:center;gap:8px}.sixControls span{font-size:calc(12px * var(--app-text-scale,1))}.roundBtn{width:65px;height:65px;background:#ffffff19;flex:none;cursor:pointer}.roundBtn[data-active="1"]{background:#fff;color:#29292d}.roundBtn:disabled{opacity:.42;cursor:default}.decline{background:#ff252b}.callWait{font-size:calc(12px * var(--app-text-scale,1));color:#bbb;padding:10px}.callScreen{padding-bottom:0}.sixControls .roundBtn svg{width:25px;height:25px}
 @media(max-height:600px){.callTop{padding-top:35px}.sixControls{gap:8px 20px}.roundBtn{width:48px;height:48px}.callControls{padding-bottom:12px}.callConversation{padding-top:12px}}
 
 /* Telephone settings use the same compact toggle typography as SMS. */
+.modalCard input[type=url]{font-size:calc(14px * var(--app-text-scale,1))}
 .modalCard h2{font-size:calc(19px * var(--app-text-scale,1));font-weight:650;letter-spacing:-.025em}
 .modalCard .settingsToggleRow{display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;min-height:48px!important;padding:8px 0;font-size:calc(14px * var(--app-text-scale,1));font-weight:500}
 .modalCard input.settingsSwitch[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;width:46px!important;height:27px!important;margin:0!important;padding:0!important;border:0!important;border-radius:100px!important;background:#d9dce2!important;position:relative;transition:background .18s ease}
@@ -70,14 +71,12 @@
 .modalCard input.settingsSwitch[type=checkbox]:checked{background:#34c759!important}
 .modalCard input.settingsSwitch[type=checkbox]:checked::after{transform:translateX(19px)}
 
-
-/* 1.6 reviewed public call UI compatibility: append approved call-only styles. */
 /* Resource 039: Phone's approved 1.1 on-call composition. */
 .phone039Call{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;overflow:hidden;background:#29292c}
 .phone039Call .callTop{padding-top:calc(var(--phone-safe-top,48px) + 30px);flex:none}
 .phone039Controls{position:absolute;z-index:7;bottom:max(26px,env(safe-area-inset-bottom));left:0;right:0;min-height:76px;display:flex;align-items:center;justify-content:space-around;gap:18px;padding:0 29px}
 .phone039Controls>div{display:flex;flex-direction:column;gap:7px;align-items:center;justify-content:center;min-width:61px}
-.phone039Controls span{font-size:12px;font-weight:600}
+.phone039Controls span{font-size:calc(12px * var(--app-text-scale,1));font-weight:600;line-height:1.35;text-align:center;overflow-wrap:anywhere}
 .phone039Round{width:64px;height:64px;flex:0 0 64px;border:0;border-radius:50%;display:grid;place-items:center;background:#414146;color:#fff;cursor:pointer}
 .phone039Round[data-active="1"]{background:#faf9fb;color:#25252b}
 .phone039Round:disabled{opacity:.5}
@@ -92,10 +91,61 @@
 .phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-bubble-main .vc-original){order:1}
 .phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-bubble-main .vc-bubble-right){order:2}
 .phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-translation){margin-left:0;margin-right:32px}
-.phone039InputRow{height:46px;flex:none;display:flex;align-items:center;gap:7px;padding:5px 6px 5px 13px;border-radius:24px;background:#58565bd7;border:1px solid #ffffff2c}
-.phone039InputRow input{border:0;outline:0;background:transparent;color:#fff;font-size:12px;flex:1;min-width:0;width:0}
+.phone039InputRow{min-height:46px;flex:none;display:flex;align-items:center;gap:7px;padding:5px 6px 5px 13px;border-radius:24px;background:#58565bd7;border:1px solid #ffffff2c}
+.phone039InputRow input{border:0;outline:0;background:transparent;color:#fff;font-size:calc(12px * var(--app-text-scale,1));flex:1;min-width:0;width:0}
 .phone039InputRow input::placeholder{color:#d1cdd2}
 .phone039InputRow button{flex:0 0 35px;width:35px;height:35px;border:0;border-radius:50%;background:#fff;color:#252329;font-weight:750;font-size:22px}
 .phone039InputRow button:disabled{opacity:.5}
-.phone039Queued{font-size:10px;margin:0 9px;color:#d2ccd4}
+.phone039Queued{font-size:calc(10px * var(--app-text-scale,1));margin:0 9px;color:#d2ccd4}
 @media(max-height:640px){.phone039Conversation{top:31%;bottom:115px}.phone039Controls{bottom:12px}.phone039Round{width:51px;height:51px;flex-basis:51px}}
+
+/* Phone: flat single-corner bubbles, on the existing #29292c call background. */
+.phone039Transcript :global(.call039-transcript){gap:10px}
+.phone039Transcript :global(.call039-transcript .vc-line .vc-glass-bubble){
+  width:fit-content;max-width:91%;min-width:104px;padding:10px 12px;border:0;
+  border-radius:21px;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;
+}
+.phone039Transcript :global(.call039-transcript .vc-line[data-role="assistant"] .vc-glass-bubble){
+  background:#e1e2e5;color:#24252a;border-bottom-left-radius:4px;
+}
+.phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-glass-bubble){
+  background:#555660;color:#fff;border-bottom-right-radius:4px;
+}
+.phone039Transcript :global(.call039-transcript .vc-glass-bubble::before),
+.phone039Transcript :global(.call039-transcript .vc-glass-bubble::after){content:none;display:none}
+.phone039Transcript :global(.call039-transcript .vc-bubble-main){display:flex;align-items:center;gap:9px}
+.phone039Transcript :global(.call039-transcript .vc-bubble-copy){flex:1;min-width:0;display:flex;flex-direction:column;gap:0}
+.phone039Transcript :global(.call039-transcript .vc-original){
+  display:block;min-width:0;color:inherit;font-size:calc(12px * var(--app-text-scale,1));line-height:1.55;overflow-wrap:anywhere;
+}
+.phone039Transcript :global(.call039-transcript .vc-bubble-copy .vc-translation),
+.phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-bubble-copy .vc-translation){
+  margin:6px 0 0;padding:6px 0 0;font-size:calc(11px * var(--app-text-scale,1));line-height:1.5;
+  border-top:1px solid currentColor;color:inherit;opacity:.78;
+}
+.phone039Transcript :global(.call039-transcript .vc-play){
+  align-self:center;flex:0 0 28px;width:28px;height:28px;min-width:28px;border-radius:50%;
+}
+.phone039Transcript :global(.call039-transcript .vc-line[data-role="assistant"] .vc-play){background:#555660;color:#fff}
+.phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-play){background:#f4f4f6;color:#34353c}
+.phone039Transcript :global(.call039-transcript .vc-line[data-role="user"] .vc-bubble-main .vc-bubble-copy){order:1}
+.phone039Transcript :global(.call039-transcript .vc-line .vc-bubble-right){color:inherit;opacity:.7}
+.phone039Transcript :global(.call039-transcript .vc-bubble-right:empty){display:none}
+.phone039Transcript :global(.call039-transcript .vc-glass-bubble *),
+.phone039Menu,.phone039Menu *{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+
+.recentGroup{min-width:0}.recentGroup .row{gap:7px}.recentGroup .infoBtn,.recentGroup .deleteCallBtn,.recentGroup .recentDetailBtn{flex:0 0 28px;width:28px;padding:5px;display:grid;place-items:center;box-sizing:border-box}.recentDetailBtn{border:0;background:none;color:#007aff}.recentDetailBtn[aria-expanded=true]{color:#0056b3;background:#007aff12;border-radius:9px}.recentGroup .replaySheet{margin:8px 0 10px}.recentGroup .time{flex:none;white-space:nowrap}.recentGroup .rowText span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}@media(max-width:350px){.recentGroup .row{gap:4px}.recentGroup .infoBtn,.recentGroup .deleteCallBtn,.recentGroup .recentDetailBtn{flex-basis:25px;width:25px;padding:3px}}
+
+/* LAB: phone list, keypad and replay adapt; the active call remains independent. */
+:global([data-phone-appearance="night"]) .app{--ph-bg:#18181a;--ph-card:#252528;--ph-field:#343438;--ph-ink:#eeeef0;--ph-sub:#aaaab1;--ph-line:#414146;background:var(--ph-bg);color:var(--ph-ink);color-scheme:dark}
+:global([data-phone-appearance="night"]) .app :is(.header,.tabs){background:#202023ed;border-color:var(--ph-line);color:var(--ph-ink)}
+:global([data-phone-appearance="night"]) .app :is(.meCard,.favoriteCard,.favoriteGroup,.modalCard,.dialSuggestions,.replaySheet){background:var(--ph-card);color:var(--ph-ink);border-color:var(--ph-line)}
+:global([data-phone-appearance="night"]) .app :is(.segment,.search,.keypad button,.favoriteCard button,.modalClose,.dialSuggestions>button:active){background:var(--ph-field);color:var(--ph-ink)}
+:global([data-phone-appearance="night"]) .app .segment .activeSeg{background:#535359;color:#fff}
+:global([data-phone-appearance="night"]) .app .backButton{background:#ffffff10;border-color:#ffffff20;box-shadow:inset 0 1px 1px #ffffff18;color:#409cff}
+:global([data-phone-appearance="night"]) .app :is(.rowText span,.subtle,.meCard span,.favoriteCard span,.time,.dialSuggestions small,.modalHint,.replayHeading span,.replaySpeaker,.replayTranslation,.replayTimes,.replayEmpty){color:var(--ph-sub)}
+:global([data-phone-appearance="night"]) .app :is(.replayHeading,.replayOriginal,.replayControls button,.replayControls .replayMainControl){color:var(--ph-ink)}
+:global([data-phone-appearance="night"]) .app .modalCard input:not([type=checkbox]){background:var(--ph-field);color:var(--ph-ink);border-color:var(--ph-line)}
+:global([data-phone-appearance="night"]) .app :is(.infoBtn,.phoneMini,.recentDetailBtn,.tabs .selected,.addNumber){color:#409cff}
+:global([data-phone-appearance="night"]) .app :is(.missed,.deleteCallBtn,.favoriteCard .favoriteDelete){color:#ff6961}

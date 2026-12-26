@@ -1,3 +1,4 @@
+import {withBatchReport,formatBatchReport} from './generation-batch-result';
 import {kvGet,kvSet,registerDynamicPrefix} from './kv-db';
 import {jsonrepair} from 'jsonrepair';
 import {recordErrorDiagnostic} from './error-diagnostics';
@@ -174,13 +175,22 @@ export async function generateBrowserVideos(owner:string,query:string,append=fal
  // Keep the existing role-only history/favorites validation below; it narrows fields at runtime.
  // eslint-disable-next-line @typescript-eslint/no-explicit-any
  let parsed:Record<string,any>;
- let items:BrowserVideo[];
+ let items:BrowserVideo[];const sourceIndexes:number[]=[];
  try {
  parsed=parseBrowserResponse(raw,responseMeta) as Record<string,any>;
  if(!Array.isArray(parsed.items))throw browserFailure('fields','网页内容结构不正确','缺少 items 数组。');
- if(parsed.items.length!==count)throw browserFailure('count','生成数量不符合要求，请重试','期望 '+count+' 条，实际返回 '+parsed.items.length+' 条。');
- items=parsed.items.map((v:Record<string,unknown>,i:number)=>{if(!v||typeof v!=='object'||Array.isArray(v))throw browserFailure('fields','网页内容字段不完整','第 '+(i+1)+' 条不是有效对象。');const comments=v.comments as Record<string,unknown>[];if(!pairings.includes(v.pairing as Pairing)||!['title','titleZh','author','description','descriptionZh'].every(k=>typeof v[k]==='string'&&String(v[k]).trim())||!Array.isArray(v.tags)||!v.tags.every(t=>typeof t==='string')||!Array.isArray(comments)||comments.length<3||comments.length>5||comments.some(c=>!c||typeof c!=='object'||typeof c.author!=='string'||typeof c.text!=='string'||typeof c.translation!=='string'))throw browserFailure('fields','网页内容字段不完整','第 '+(i+1)+' 条的组合、标题、翻译或评论字段不符合要求。');return {id:'video-'+Date.now()+'-'+i,title:String(v.title),titleZh:String(v.titleZh),author:String(v.author),tags:(v.tags as string[]).slice(0,5),pairing:v.pairing as Pairing,duration:typeof v.duration==='string'?v.duration:'20:00',description:String(v.description),descriptionZh:String(v.descriptionZh),comments:comments.map((c,j)=>({id:'c'+j,author:String(c.author),text:String(c.text),translation:String(c.translation)}))}});
- if(role&&(!Array.isArray(parsed.searchHistory)||parsed.searchHistory.length<5||parsed.searchHistory.length>8||parsed.searchHistory.some((q:unknown)=>typeof q!=='string'||!q.trim())||!Array.isArray(parsed.favoriteIds)||parsed.favoriteIds.length>2||parsed.favoriteIds.some((id:unknown)=>typeof id!=='string'||!candidates.some(v=>v.id===id))||(!current.items.length&&(!Array.isArray(parsed.favoriteIndexes)||parsed.favoriteIndexes.length>2||parsed.favoriteIndexes.some((i:unknown)=>!Number.isInteger(i)||Number(i)<0||Number(i)>=items.length)))))throw browserFailure('fields','角色浏览记录字段不完整','搜索历史或收藏索引不符合要求。');
+ items=parsed.items.flatMap((v:Record<string,unknown>,i:number)=>{
+ if(!v||typeof v!=='object'||Array.isArray(v)||!pairings.includes(v.pairing as Pairing)||!['title','titleZh','author','description','descriptionZh'].every(k=>typeof v[k]==='string'&&String(v[k]).trim())||!Array.isArray(v.tags)||!v.tags.every(t=>typeof t==='string')||!Array.isArray(v.comments))return [];
+ const comments=(v.comments as Record<string,unknown>[]).filter(c=>c&&typeof c==='object'&&['author','text','translation'].every(k=>typeof c[k]==='string'&&String(c[k]).trim()));
+ sourceIndexes.push(i);
+ return [{id:'video-'+Date.now()+'-'+i,title:String(v.title),titleZh:String(v.titleZh),author:String(v.author),tags:(v.tags as string[]).slice(0,5),pairing:v.pairing as Pairing,duration:typeof v.duration==='string'?v.duration:'20:00',description:String(v.description),descriptionZh:String(v.descriptionZh),comments:comments.map((c,j)=>({id:'c'+j,author:String(c.author),text:String(c.text),translation:String(c.translation)}))}];
+ });
+ if(!items.length)throw browserFailure('fields',formatBatchReport({requested:count,returned:parsed.items.length,invalid:parsed.items.length,kept:0}),'本批没有可保存的有效条目，原记录已保留。');
+ if(role){
+ parsed.searchHistory=Array.isArray(parsed.searchHistory)?parsed.searchHistory.filter((q:unknown)=>typeof q==='string'&&q.trim()):[];
+ parsed.favoriteIds=Array.isArray(parsed.favoriteIds)?parsed.favoriteIds.filter((id:unknown)=>typeof id==='string'&&candidates.some(v=>v.id===id)).slice(0,2):[];
+ parsed.favoriteIndexes=Array.isArray(parsed.favoriteIndexes)?parsed.favoriteIndexes.filter((i:unknown)=>Number.isInteger(i)&&Number(i)>=0&&Number(i)<parsed.items.length).slice(0,2):[];
+ }
 
  } catch(error) {
    recordErrorDiagnostic({
@@ -208,11 +218,11 @@ export async function generateBrowserVideos(owner:string,query:string,append=fal
   }catch(error){if(signal?.aborted)throw error; /* Already generated bilingual text remains available. */}
  }
  const latest=loadBrowserCollection(owner);if(JSON.stringify(latest.prefs)!==JSON.stringify(current.prefs))throw Error('生成期间偏好已改变，请按新偏好重新刷新。');
- const selected:BrowserVideo[]=role?(current.items.length?candidates.filter(v=>parsed.favoriteIds.includes(v.id)):items.filter((_,i)=>parsed.favoriteIndexes.includes(i))):[];
+ const selected:BrowserVideo[]=role?(current.items.length?candidates.filter(v=>parsed.favoriteIds.includes(v.id)):items.filter((_,i)=>parsed.favoriteIndexes.includes(sourceIndexes[i]))):[];
  // Respect deletions and manual saves performed while the request was running.
  const eligible=selected.filter(v=>!(latest.blockedFavoriteIds||[]).includes(v.id)&&(current.items.length?latest.items.some(x=>x.id===v.id):true));
- saveBrowserCollection(owner,{...latest,items:append?[...latest.items,...items]:items,favorites:role?mergeRoleFavorites(latest.favorites,eligible):latest.favorites,history:role?[...new Set(parsed.searchHistory as string[])]:query?[query,...latest.history.filter(q=>q!==query)].slice(0,50):latest.history,generatedAt:new Date().toISOString()});
+ saveBrowserCollection(owner,{...latest,items:append?[...latest.items,...items]:items,favorites:role?mergeRoleFavorites(latest.favorites,eligible):latest.favorites,history:role?(parsed.searchHistory.length?[...new Set(parsed.searchHistory as string[])]:latest.history):query?[query,...latest.history.filter(q=>q!==query)].slice(0,50):latest.history,generatedAt:new Date().toISOString()});
  recordErrorDiagnostic({operation:role?"API · checkphone_browser":"API · browser",succeeded:true});
  recordErrorDiagnostic({operation:role?"查手机 → 浏览器 → 生成记录":"浏览器 → 生成记录",succeeded:true});
- return items;
+ return withBatchReport(items,{requested:count,returned:parsed.items.length,invalid:parsed.items.length-items.length,kept:items.length});
 }

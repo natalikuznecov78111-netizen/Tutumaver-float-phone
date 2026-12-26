@@ -1,5 +1,5 @@
 const fs=require('fs'),vm=require('vm'),ts=require('typescript'),assert=require('node:assert/strict');
-const kv=new Map(),stubs={'./chat-profile-storage':{resolveChatCharacterDisplayName:c=>c.name},'./kv-db':{kvGet:k=>kv.get(k),kvSet:(k,v)=>kv.set(k,v),registerKvMigration:()=>{}}};
+const kv=new Map(),stubs={'./icity-store':{loadCity:()=>({books:[],entries:[]}),cityEntries:s=>s.entries},'./chat-profile-storage':{resolveChatCharacterDisplayName:c=>c.name},'./kv-db':{kvGet:k=>kv.get(k),kvSet:(k,v)=>kv.set(k,v),registerKvMigration:()=>{}}};
 const window={dispatchEvent:()=>{}};function load(name){const exports={};vm.runInNewContext(ts.transpileModule(fs.readFileSync('lib/'+name+'.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:99}}).outputText,{exports,require:n=>{if(stubs[n])return stubs[n];throw Error('Unexpected import '+n);},window,Event:class{},CustomEvent:class{},console,Date,Math,JSON,Set,Error,crypto:require('crypto').webcrypto});return exports;}
 stubs['./chat-storage']={loadChatMessages:()=>[],loadChatSessions:()=>[]};stubs['./moments-storage']={loadMomentPosts:()=>[]};
 const r=load('reverse-phone-state');stubs['./reverse-phone-state']=r;

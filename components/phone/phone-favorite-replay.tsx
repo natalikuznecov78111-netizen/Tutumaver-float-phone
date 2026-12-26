@@ -31,6 +31,8 @@ export function PhoneFavoriteReplay({
   const scrollTimerRef = useRef<number | null>(null);
   const generationRef = useRef(0);
 
+  const line = call.transcript[activeIndex];
+
   useEffect(() => {
     const generation = ++generationRef.current;
     let url: string | null = null;
@@ -39,7 +41,6 @@ export function PhoneFavoriteReplay({
     setCurrentTime(0);
     setDuration(0);
     setAudioReady(false);
-    const line = call.transcript[activeIndex];
     if (line?.role === "assistant" && line.audioRef) {
       void loadMediaBlob(line.audioRef).then(media => {
         if (!media || generationRef.current !== generation) return;
@@ -54,12 +55,13 @@ export function PhoneFavoriteReplay({
         audio.onended = () => setPlaying(false);
         audio.onerror = () => { setAudioReady(false); setPlaying(false); };
         setAudioReady(true);
-        void audio.play().catch(() => setPlaying(false));
+        void audio.play().catch(() => { if (generationRef.current === generation) setPlaying(false); });
       }).catch(() => { /* Old recordings may have text without a surviving audio blob. */ });
     }
     return () => {
       generationRef.current++;
       if (audio) {
+        audio.onloadedmetadata = audio.ontimeupdate = audio.onplay = audio.onpause = audio.onended = audio.onerror = null;
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
@@ -67,7 +69,7 @@ export function PhoneFavoriteReplay({
       if (audioRef.current === audio) audioRef.current = null;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [activeIndex, call.transcript]);
+  }, [call.id, activeIndex, line?.role, line?.audioRef]);
 
   useEffect(() => () => {
     if (scrollTimerRef.current !== null) window.clearTimeout(scrollTimerRef.current);
@@ -95,11 +97,10 @@ export function PhoneFavoriteReplay({
     if (!audio) return;
     if (audio.paused) {
       if (audio.ended) audio.currentTime = 0;
-      void audio.play().catch(() => setPlaying(false));
+      void audio.play().catch(() => { if (audioRef.current === audio) setPlaying(false); });
     } else audio.pause();
   };
 
-  const line = call.transcript[activeIndex];
   return <div id={`phone-replay-${call.id}`} className={styles.replaySheet}>
     <div className={styles.replayGrip} aria-hidden="true" />
     <div className={styles.replayHeading}><strong>通话回放</strong><span>{call.transcript.length ? `${activeIndex + 1} / ${call.transcript.length}` : "0 句"}</span></div>
@@ -121,12 +122,12 @@ export function PhoneFavoriteReplay({
         <div className={styles.replayTimes}><span>{clock(currentTime)}</span><span>-{clock(duration - currentTime)}</span></div>
       </div>
       <div className={styles.replayControls}>
-        <button type="button" aria-label="取消收藏" title="取消收藏" onClick={onUnfavorite}><Star size={21} fill="currentColor" /></button>
+        <button type="button" aria-label={call.favorite?"取消收藏":"收藏通话"} title={call.favorite?"取消收藏":"收藏通话"} onClick={onUnfavorite}><Star size={21} fill={call.favorite?"currentColor":"none"} /></button>
         <button type="button" aria-label="上一句" title="上一句" onClick={() => switchTo(activeIndex - 1)} disabled={activeIndex === 0}><RotateCcw size={27}/><span>15</span></button>
         <button type="button" className={styles.replayMainControl} aria-label={playing ? "暂停" : "播放当前语音"} title={playing ? "暂停" : "播放当前语音"} onClick={togglePlayback} disabled={!audioReady}>{playing ? <Pause size={28} fill="currentColor"/> : <Play size={28} fill="currentColor"/>}</button>
         <button type="button" aria-label="下一句" title="下一句" onClick={() => switchTo(activeIndex + 1)} disabled={activeIndex === call.transcript.length - 1}><RotateCw size={27}/><span>15</span></button>
         <button type="button" aria-label="删除通话记录" title="删除通话记录" onClick={onDelete}><Trash2 size={22}/></button>
       </div>
-    </> : <div className={styles.replayEmpty}>这通电话没有保存逐句内容。<div className={styles.replayControls}><button type="button" onClick={onUnfavorite} aria-label="取消收藏"><Star fill="currentColor"/></button><button type="button" onClick={onDelete} aria-label="删除通话记录"><Trash2/></button></div></div>}
+    </> : <div className={styles.replayEmpty}>这通电话没有保存逐句内容。<div className={styles.replayControls}><button type="button" onClick={onUnfavorite} aria-label={call.favorite?"取消收藏":"收藏通话"}><Star fill={call.favorite?"currentColor":"none"}/></button><button type="button" onClick={onDelete} aria-label="删除通话记录"><Trash2/></button></div></div>}
   </div>;
 }

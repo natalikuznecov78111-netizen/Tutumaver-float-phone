@@ -645,7 +645,7 @@ export async function generateCoCreateReply(
           llmMessages,
           runtime.regexes,
           { characterName: runtime.character.name, userName: runtime.userName },
-          { appId: COCREATE_APP_ID, appTags, signal: options?.signal },
+          { operation: "generateCoCreateReply", appId: COCREATE_APP_ID, appTags, signal: options?.signal },
           {
             async onDelta(delta) {
               streamedRaw += delta;
@@ -674,7 +674,7 @@ export async function generateCoCreateReply(
         llmMessages,
         runtime.regexes,
         { characterName: runtime.character.name, userName: runtime.userName },
-        { appId: COCREATE_APP_ID, appTags, signal: options?.signal },
+        { operation: "generateCoCreateReply", appId: COCREATE_APP_ID, appTags, signal: options?.signal },
       );
       const flow = parseCoCreateToolFlow(raw);
       cleanOutput = flow.cleanText;
@@ -886,7 +886,7 @@ export async function generateCoCreateChapterAutoArchive(
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ],
-    { temperature: 0.6, max_tokens: 1800 },
+    {appId:"cocreate",operation:"generateCoCreateChapterAutoArchive", temperature: 0.6, max_tokens: 1800 },
   );
 
   if (!result.content) {
@@ -977,7 +977,7 @@ export async function generateCoCreateSessionMemory(
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ],
-    { temperature: 0.3, max_tokens: 800 },
+    {appId:"cocreate",operation:"generateCoCreateSessionMemory", temperature: 0.3, max_tokens: 800 },
   );
 
   if (!result.content) {
@@ -990,3 +990,4 @@ export async function generateCoCreateSessionMemory(
     model: apiConfig.defaultModel,
   };
 }
+

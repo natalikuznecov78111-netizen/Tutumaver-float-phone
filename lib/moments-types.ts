@@ -4,6 +4,9 @@ import type { PhotoStorySnapshot } from "./photo-story-data";
 // Type definitions for the Moments (朋友圈) feature.
 
 export type MomentPost = {
+    /** Legacy initial-post marker and stable actual-interaction batch keys. */
+    memoryCountedBy?: string[];
+    memoryCountedBatches?:Record<string,string[]>;
     media?: SocialMedia;
     id: string;                     // "moment_timestamp_random"
     authorType: "user" | "character";
@@ -60,6 +63,7 @@ export type PendingReaction = {
     postId: string;
     characterId: string;
     fireAt: number;                   // 触发时间戳 ms
+    memoryBatchKey?:string;
     triggeringCommentIds?: string[];   // character_reply 专用
     targetNpcName?: string;            // npc_reply 专用
 };

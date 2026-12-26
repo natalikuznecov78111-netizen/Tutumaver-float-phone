@@ -352,9 +352,30 @@ Deno.serve(async (request: Request) => {
     return created[0];
   };
 
+  // Android only learns whether a new item exists. This token cannot read or acknowledge messages.
+  const inboxToken = () => keyFingerprint("android-inbox-v1:" + supabaseUrl + ":" + serviceKey);
+  if (action === "android-inbox") {
+    if (request.method !== "GET" || request.headers.get("x-inbox-token") !== await inboxToken()) {
+      return json({ ok: false }, 401);
+    }
+    try {
+      const rows = await readJson<{ id: string }[]>(await rest(
+        `push_outbox?user_id=eq.${OWNER_ID}&consumed_at=is.null&meta->>pushGenerated=eq.true`
+        + "&select=id&order=created_at.desc,id.desc&limit=1",
+      ));
+      return json({ latest: rows[0]?.id || "" });
+    } catch {
+      return json({ ok: false }, 503);
+    }
+  }
+
   const suppliedKey = request.headers.get("x-ai-phone-service-key") || "";
   if (suppliedKey !== serviceKey && !await hasProjectAdminAccess(supabaseUrl, suppliedKey)) {
     return json({ ok: false, error: "个人云 service_role 密钥无效，或不属于当前 Supabase 项目。" }, 401);
+  }
+
+  if (action === "android-register" && request.method === "POST") {
+    return json({ ok: true, token: await inboxToken() });
   }
 
   // 向本项目 owner 的全部订阅推送「运行快捷指令」通知，点开即 run 入口。
@@ -421,6 +442,13 @@ Deno.serve(async (request: Request) => {
     return { delivered: sent > 0, push: { sent, total: subscriptions.length, error: errors[0] || undefined } };
   };
 
+  const offlineEnabled = async () => {
+    const rows = await readJson<{ offline_enabled: boolean }[]>(await rest(
+      "push_server_config?id=eq.main&select=offline_enabled&limit=1",
+    ));
+    return rows[0]?.offline_enabled === true;
+  };
+
   try {
     if (action === "health") {
       const response = await rest("push_server_config?select=id&limit=1");
@@ -434,7 +462,8 @@ Deno.serve(async (request: Request) => {
         service: "ai-phone-personal-push",
         version: 2,
         schemaVersion,
-        capabilities: [],
+        capabilities: ["offline-messages"],
+        scheduled: schemaVersion >= 4 && await offlineEnabled(),
       });
     }
 
@@ -488,6 +517,7 @@ Deno.serve(async (request: Request) => {
       const body = await request.json().catch(() => ({})) as Record<string, unknown>;
       const triggerKey = cleanText(body.triggerKey, 200);
       if (request.method === "POST") {
+        if (!await offlineEnabled()) return json({ ok: false, error: "云端离线消息未开启" }, 409);
         const kind = cleanText(body.kind, 40);
         const executeAt = new Date(cleanText(body.executeAt, 60));
         if (!triggerKey || !ALLOWED_JOB_KINDS.has(kind) || Number.isNaN(executeAt.getTime())) {
@@ -585,6 +615,7 @@ Deno.serve(async (request: Request) => {
       const sql = postgres(dbUrl, { prepare: false });
       try {
         if (enable) {
+          await loadConfig();
           const supabaseUrl = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "");
           await sql.unsafe("create extension if not exists pg_cron");
           await sql.unsafe("create extension if not exists pg_net");
@@ -605,7 +636,8 @@ Deno.serve(async (request: Request) => {
   from (
     select id
       from public.push_jobs
-     where status = 'pending' and execute_at <= now() and kind in ('followup', 'reply_bailout', 'timed_task')
+     where status = 'pending' and execute_at <= now()
+       and exists (select 1 from public.push_server_config where id = 'main' and offline_enabled) and kind in ('followup', 'reply_bailout', 'timed_task')
      order by execute_at asc
      limit 10
   ) j;
@@ -614,10 +646,18 @@ $CRON$)`);
           await sql.unsafe(`select cron.schedule('ai-phone-personal-push-cron-cleanup', '0 3 * * *', $CRON$
   delete from cron.job_run_details where end_time < now() - interval '3 days';
 $CRON$)`);
+          await sql.begin(async tx => {
+            // 首次开启或重新开启时不补跑历史任务。重复点开启保留有效预约。
+            await tx.unsafe("update public.push_jobs set status='cancelled', updated_at=now() where user_id='owner' and status='pending' and kind in ('reply_bailout','followup','timed_task') and not exists (select 1 from public.push_server_config where id='main' and offline_enabled)");
+            await tx.unsafe("update public.push_server_config set offline_enabled=true where id='main'");
+          });
           return json({ ok: true, scheduled: true });
         }
-        await sql.unsafe("select cron.unschedule('ai-phone-personal-push-jobs-scan')").catch(() => {});
-        await sql.unsafe("select cron.unschedule('ai-phone-personal-push-cron-cleanup')").catch(() => {});
+        await sql.begin(async tx => {
+          await tx.unsafe("update public.push_server_config set offline_enabled=false where id='main'");
+          await tx.unsafe("update public.push_jobs set status='cancelled', updated_at=now() where user_id='owner' and status='pending' and kind in ('reply_bailout','followup','timed_task')");
+          await tx.unsafe("select cron.unschedule(jobid) from cron.job where jobname in ('ai-phone-personal-push-jobs-scan','ai-phone-personal-push-cron-cleanup')");
+        });
         return json({ ok: true, scheduled: false });
       } finally {
         await sql.end({ timeout: 1 }).catch(() => {});

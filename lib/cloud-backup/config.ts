@@ -62,6 +62,10 @@ export function loadCloudBackupConfig(): CloudBackupConfig {
 }
 
 export function saveCloudBackupConfig(config: CloudBackupConfig): void {
+  const previous = loadCloudBackupConfig();
+  if (typeof window !== "undefined" && (previous.url !== normalizeBackupUrl(config.url) || previous.key.trim() !== config.key.trim())) {
+    void import("../cloud-reminder").then(m => m.stopCloudReminder()).catch(() => undefined);
+  }
   kvSet(CLOUD_BACKUP_CONFIG_KEY, JSON.stringify({
     ...config,
     url: normalizeBackupUrl(config.url),

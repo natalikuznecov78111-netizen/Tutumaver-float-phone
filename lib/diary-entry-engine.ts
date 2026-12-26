@@ -76,6 +76,7 @@ async function resolveDiaryEntryGeneration(
   ]);
 
   const messages = assemblePromptPayload({
+    
     character,
     history: [],
     preset,
@@ -84,7 +85,7 @@ async function resolveDiaryEntryGeneration(
     userIdentity,
     appId: "diary",
     appTags: ["diary", "entries"],
-    longTermMemories: formatLongTermMemories(memories),
+    longTermMemories: formatLongTermMemories(memories), memoryRecallEntries: memories,
     coreMemories: formatCoreMemories(coreMemories),
     worldBookActivationContext: prepared.wbActivationContext,
     recentBlocks: prepared.recentBlocks,
@@ -114,7 +115,7 @@ export async function generateDiaryEntryForCharacter(
       messages,
       resolved.regexes,
       { characterName: `日记:${resolved.character.name}`, userName: resolved.userName },
-      { appId: "diary", translationCharacterId: characterId, appTags: ["diary", "entries"],signal:options.signal },
+      { operation: "generateDiaryEntryForCharacter", appId: "diary", translationCharacterId: characterId, appTags: ["diary", "entries"],signal:options.signal },
     );
     if(options.signal?.aborted)throw new DOMException("已打断","AbortError");
     const parsed=parseDiaryEntryContent(raw);
@@ -151,9 +152,10 @@ export async function translateDiaryEntry(entry: DiaryEntry): Promise<NonNullabl
     ],
     resolved.regexes,
     { characterName: `日记翻译:${resolved.character.name}`, userName: resolved.userName },
-    { skipOutputRegex: true, appId: "diary", appTags: ["diary", "translation"] },
+    { operation: "translateDiaryEntry", skipOutputRegex: true, appId: "diary", appTags: ["diary", "translation"] },
   );
   const parsed = parseDiaryEntryContent(raw);
   if (!parsed.body.trim()) throw new Error("翻译没有返回内容");
   return { title: parsed.title, mood: parsed.mood, weather: parsed.weather, tags: parsed.tags, body: parsed.body, blocks: parsed.blocks };
 }
+

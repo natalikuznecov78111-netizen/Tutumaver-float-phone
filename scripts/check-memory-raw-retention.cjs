@@ -1,0 +1,20 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),ts=require('typescript');
+const mods=new Map();
+function load(name){if(mods.has(name))return mods.get(name);const module={exports:{}};const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../lib',name+'.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;new Function('require','module','exports',code)(id=>load(id.replace(/^\.\//,'')),module,module.exports);mods.set(name,module.exports);return module.exports;}
+const {pruneSummarizedRaw}=load('memory-raw-retention');
+const {memorySelectionKey}=load('memory-classification');
+const config={automaticRawRetention:1,manualRawRetention:1};
+const row=(id,sourceApp='chat',extra={})=>({kind:'event',entryId:id,rawKey:id,rawVersion:'v1',sourceApp,timestamp:'2026-12-01T00:00:00Z',sourceTag:'recent_chat',text:id,...extra});
+const mem=(keys,manual=false)=>({type:'long_term',metadata:{manualSelection:manual,rawCoverage:Object.fromEntries(keys.map(k=>[k,'v1']))}});
+const ids=(rows,recalls,cfg=config)=>pruneSummarizedRaw(rows,[],recalls,cfg,'chat').map(x=>x.entryId);
+const a=keys=>[{id:'a',entries:[mem(keys)]}];
+assert.deepEqual(ids([row('old'),row('recent')],a(['old','recent'])),['recent']);
+assert.deepEqual(ids([row('old'),row('recent')],[]),['old','recent']);
+assert.deepEqual(ids([row('old','chat',{rawVersion:'edited'}),row('recent')],a(['old','recent'])),['old','recent']);
+assert.deepEqual(ids([row('old','chat',{knownByCharacterIds:['a','b']}),row('recent')],[...a(['old','recent']),{id:'b',entries:[]}]),['old','recent']);
+const grouped=[row('post','twitter',{memoryEventGroup:'thread'}),row('older','twitter',{memoryEventGroup:'other'}),row('reply','twitter',{memoryEventGroup:'thread'})];
+assert.deepEqual(ids(grouped,[{id:'a',entries:[mem(['post','older','reply'],true)]}]),['post','reply']);
+assert.equal(memorySelectionKey({id:'p',sourceApp:'twitter',memoryEventGroup:'thread'}),memorySelectionKey({id:'r',sourceApp:'twitter',memoryEventGroup:'thread'}));
+const batches=[row('initial','twitter',{memoryEventGroup:'thread',memoryCountGroup:'initial'}),row('initial-comment','twitter',{memoryEventGroup:'thread',memoryCountGroup:'initial'}),row('later','twitter',{memoryEventGroup:'thread',memoryCountGroup:'later'})];assert.deepEqual(ids(batches,[{id:'a',entries:[mem(['initial','initial-comment','later'],true)]}]),['later']);
+assert.deepEqual(ids([row('old'),row('recent')],[{id:'a',entries:[{...mem(['old','recent']),metadata:{...mem(['old','recent']).metadata,sourceRevoked:true}}]}]),['old','recent']);
+console.log('Raw retention checks passed: exact recall, edited source, missing recall, audience coverage, grouped post, revoked summary.');

@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(FloatUpdatesPlugin.class);
   registerPlugin(FloatGalleryPlugin.class);
   registerPlugin(FloatCallAudioPlugin.class);
+  registerPlugin(CloudReminderPlugin.class);
   // Do not let the generic WebView plugin restore a stale path after a native update.
   getSharedPreferences("CapWebViewSettings",MODE_PRIVATE).edit().remove("serverBasePath").apply();
   try {

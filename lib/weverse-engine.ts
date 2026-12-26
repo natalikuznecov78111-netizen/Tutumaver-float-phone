@@ -167,7 +167,7 @@ async function resolveCharacterGeneration(characterId: string, community: Wevers
     userIdentity,
     appId: "weverse",
     appTags: ["weverse", "public-community", ...(historical ? ["historical"] : [])],
-    longTermMemories: formatLongTermMemories(memories),
+    longTermMemories: formatLongTermMemories(memories), memoryRecallEntries: memories,
     coreMemories: formatCoreMemories(coreMemories),
     scheduleSummary,
     worldBookActivationContext: activationContext,
@@ -229,7 +229,7 @@ export async function generateWeverseArtistPost(characterId: string, community: 
     prompt,
     resolved.regexes,
     { characterName: `Weverse:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", translationCharacterId: characterId, appTags: ["weverse", "post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
+    { operation: "generateWeverseArtistPost",  appId: "weverse", translationCharacterId: characterId, appTags: ["weverse", "post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
   return parseArtistPost(extractJsonObject(raw),characterId,counts,recent,options);
 }
@@ -287,7 +287,7 @@ export async function generateWeverseCommunities(entries: Array<{characterId:str
       const raw=await sendLLMRequest(first.apiConfig,first.preset,[
         {role:"system",content:"一次生成多个 Weverse 社区的更新。每个 communityId 是独立社区，每组配置和上下文只用于对应社区；不得交叉引用人设、记忆、帖子、评论、ID 或未公开信息。按各自要求返回 JSON {communities:[{communityId,result:{原有该社区生成格式的所有字段}}]}。只输出 JSON，原样保留 communityId。"},
         {role:"user",content:JSON.stringify(group.map(({entry,prepared})=>({communityId:entry.community.id,messages:prepared.prompt})))},
-      ],first.regexes,undefined,{appId:"weverse",appTags:["weverse","community_batch"],skipOutputRegex:true,skipWorldline:true});
+      ],first.regexes,undefined,{ operation: "generateWeverseCommunities",appId:"weverse",appTags:["weverse","community_batch"],skipOutputRegex:true,skipWorldline:true});
       const parsed=extractJsonObject(raw);
       const rows=Array.isArray(parsed?.communities)?parsed.communities:[];
       const permitted=new Map(group.map(item=>[item.entry.community.id,item]));
@@ -387,7 +387,7 @@ export async function generateWeverseOfficialPost(
     messages,
     resolved.regexes,
     { characterName: `Weverse Official:${community.name}` },
-    { appId: "weverse", appTags: ["weverse", "official-post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
+    { operation: "generateWeverseOfficialPost", appId: "weverse", appTags: ["weverse", "official-post"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
   const parsed = extractJsonObject(raw);
   const original = String(parsed?.original ?? "").trim();
@@ -434,7 +434,7 @@ export async function generateWeverseOfficialNotice(
     },
     { role: "user", content: "现在生成一条正式 Weverse Notice。" },
   ];
-  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Notice:${community.name}` }, { appId: "weverse", appTags: ["weverse", "official-notice"], skipOutputRegex: true, skipWorldline: options?.historical === true });
+  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Notice:${community.name}` }, { operation: "generateWeverseOfficialNotice", appId: "weverse", appTags: ["weverse", "official-notice"], skipOutputRegex: true, skipWorldline: options?.historical === true });
   const parsed = extractJsonObject(raw);
   const title = String(parsed?.title ?? "").trim();
   const original = String(parsed?.original ?? "").trim();
@@ -537,7 +537,7 @@ export async function generateWeverseFanBatch(
     },
     { role: "user", content: targetPost ? "给这条帖子追加一批自然的粉丝评论。" : "生成这一轮自然的粉丝社区内容。" },
   ];
-  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse:${community.name}` }, { appId: "weverse", appTags: ["weverse", "fan"], skipOutputRegex: true, skipWorldline: options?.historical === true });
+  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse:${community.name}` }, { operation: "generateWeverseFanBatch",  appId: "weverse", appTags: ["weverse", "fan"], skipOutputRegex: true, skipWorldline: options?.historical === true });
   const parsed = extractJsonObject(raw);
   const fanPosts = normalizeBilingualItems(parsed?.posts).slice(0, counts.maxPosts).map(({ displayName, original, translated }) => ({ displayName, original, translated }));
   const allowedReplyIds = new Set(targetPost?.comments.map((comment) => comment.id) || []);
@@ -587,7 +587,7 @@ export async function generateWeverseArtistReply(
     ],
     resolved.regexes,
     { characterName: `Weverse:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", appTags: ["weverse", "comment-reply"], skipOutputRegex: true, skipWorldline: options?.historical === true },
+    { operation: "generateWeverseArtistReply",  appId: "weverse", appTags: ["weverse", "comment-reply"], skipOutputRegex: true, skipWorldline: options?.historical === true },
   );
   const parsed = extractJsonObject(raw);
   if (parsed?.reply === false || String(parsed?.reply).toLowerCase() === "false") return null;
@@ -662,7 +662,7 @@ export async function generateWeverseScheduleBatch(
     },
     { role: "user", content: "刷新生成这段时间的 Community Schedule。" },
   ];
-  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Schedule:${community.name}` }, { appId: "weverse", appTags: ["weverse","schedule"], skipOutputRegex: true });
+  const raw = await sendLLMRequest(resolved.apiConfig, resolved.preset, messages, resolved.regexes, { characterName: `Weverse Schedule:${community.name}` }, { operation: "generateWeverseScheduleBatch", appId: "weverse", appTags: ["weverse","schedule"], skipOutputRegex: true });
   const parsed = extractJsonObject(raw);
   const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
   const allowed = new Set(community.memberCharacterIds);
@@ -826,7 +826,7 @@ function liveTranscriptContext(live: WeverseLive, community: WeverseCommunity, n
 
 async function publicLiveComments(community:WeverseCommunity, visible:string, count:number){
  const cfg=await resolveCommunityApi(community);
- const raw=await sendLLMRequest(cfg.apiConfig,cfg.preset,[{role:'system',content:contentPrompt('weverse.live')+fanLanguageRules(loadWeverseState().settings.fanLanguagePreset).join('\n')+'你只生成普通观众的直播评论。只知道已经播出的言语、可见画面和公开日历，不知道主播私下行程、心理、地点和未公开项目。不补造信息；可以不知道、问问题或根据可见线索不确定地猜测。只输出JSON {"comments":[{"displayName":"网名","original":"评论","translated":"中文翻译"}]}。'},{role:'user',content:communityTimeContext(community)+(community.chineseProxyInput !== false ? '\n'+LIVE_CHINESE_PROXY_RULE : '')+'\n'+publicLiveContext('weverse')+'\n已播出的片段：'+visible+'\n生成最多'+count+'条评论。'}],cfg.regexes,undefined,{appId:'weverse',skipOutputRegex:true});
+ const raw=await sendLLMRequest(cfg.apiConfig,cfg.preset,[{role:'system',content:contentPrompt('weverse.live')+fanLanguageRules(loadWeverseState().settings.fanLanguagePreset).join('\n')+'你只生成普通观众的直播评论。只知道已经播出的言语、可见画面和公开日历，不知道主播私下行程、心理、地点和未公开项目。不补造信息；可以不知道、问问题或根据可见线索不确定地猜测。只输出JSON {"comments":[{"displayName":"网名","original":"评论","translated":"中文翻译"}]}。'},{role:'user',content:communityTimeContext(community)+(community.chineseProxyInput !== false ? '\n'+LIVE_CHINESE_PROXY_RULE : '')+'\n'+publicLiveContext('weverse')+'\n已播出的片段：'+visible+'\n生成最多'+count+'条评论。'}],cfg.regexes,undefined,{ operation: "publicLiveComments",appId:'weverse',skipOutputRegex:true});
  return normalizeLiveComments(extractJsonObject(raw)?.comments).slice(0,count);
 }
 
@@ -889,7 +889,7 @@ export async function generateWeverseLiveOpening(
     ],
     resolved.regexes,
     { characterName: `Weverse Live:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true,skipWorldline:options?.historical===true },
+    { operation: "generateWeverseLiveOpening",  appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true,skipWorldline:options?.historical===true },
   );
   const parsed = extractJsonObject(raw);
   if(options?.opportunistic && parsed?.shouldStart === false)return {shouldStart:false,segments:[],comments:[],artistComments:[],viewerJoins:[],viewerLeaves:[],participantJoins:[],participantLeaves:[],shouldEnd:false};
@@ -960,7 +960,7 @@ export async function generateWeverseLiveContinuation(
     ],
     resolved.regexes,
     { characterName: `Weverse Live:${resolved.character.name}`, userName: resolved.userName },
-    { appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true,skipWorldline:options?.historical===true },
+    { operation: "generateWeverseLiveContinuation",  appId: "weverse", appTags: ["weverse", "live"], skipOutputRegex: true,skipWorldline:options?.historical===true },
   );
   const parsed = extractJsonObject(raw);
 
@@ -995,3 +995,4 @@ export async function generateWeverseLiveContinuation(
   }
   return { segments, comments, artistComments, viewerJoins, viewerLeaves, participantJoins, participantLeaves, shouldEnd, endingReason };
 }
+

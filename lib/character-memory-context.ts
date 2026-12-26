@@ -15,6 +15,6 @@ export async function prepareCharacterMemory(characterId: string, appId: string,
     retrieveCoreMemoriesForPrompt(characterId, config, { beforeTimestamp: options?.beforeTimestamp }),
   ]);
   return { ...recent, history: recent.truncatedHistory,
-    longTermMemories: formatLongTermMemories(longTerm), coreMemories: formatCoreMemories(core),
+    memoryRecallEntries: longTerm, longTermMemories: formatLongTermMemories(longTerm), coreMemories: formatCoreMemories(core),
     worldBookActivationContext: recent.wbActivationContext };
 }

@@ -27,3 +27,30 @@
 .wl-time-row input{min-width:0;max-width:100%;box-sizing:border-box;font-size:14px!important;min-height:40px;color:inherit;background:transparent}
 .wl-time-error{font-size:12px;color:#ce4949;margin:4px 0;line-height:1.5}
 .wl-event-main .wl-date{white-space:normal;line-height:1.6}
+
+/* LAB: Worldline follows the selected phone appearance. */
+[data-phone-appearance="night"] .wl-app{--wl-night-bg:#191a1e;--wl-night-card:#25272c;--wl-night-field:#30333a;--wl-night-line:#3c4048;--wl-night-ink:#e7e9ee;--wl-night-muted:#a9afbb;--wl-night-accent:#a2b8e9;background:var(--wl-night-bg);color:var(--wl-night-ink);color-scheme:dark}
+[data-phone-appearance="night"] .wl-app .wl-top{background:#202126;border-color:var(--wl-night-line)}
+[data-phone-appearance="night"] .wl-app :is(.wl-top button,.wl-switch button,.wl-switch-copy strong,.wl-section-head,.wl-event-main,.wl-archive-entry,.wl-archive-toggle){color:var(--wl-night-ink)}
+[data-phone-appearance="night"] .wl-app :is(.wl-switch,.wl-text-card,.wl-event-row,.wl-hint,.wl-empty,.wl-event,.wl-people-list,.wl-people-list button,.wl-knowledge,.wl-knowledge>button,.wl-preview,.wl-world-choice,.wl-form-group,.wl-lock,.wl-confirm,.wl-archive,.wl-archive-entry,.wl-progress-history,.wl-bindings){background:var(--wl-night-card);color:var(--wl-night-ink);border-color:var(--wl-night-line);box-shadow:none}
+[data-phone-appearance="night"] .wl-app :is(.wl-sheet,.wl-editor){background:var(--wl-night-bg);color:var(--wl-night-ink)}
+[data-phone-appearance="night"] .wl-app :is(.wl-tabs,.wl-segment){background:var(--wl-night-field)}
+[data-phone-appearance="night"] .wl-app :is(.wl-tabs button,.wl-segment button){color:var(--wl-night-muted)}
+[data-phone-appearance="night"] .wl-app :is(.wl-tabs button.selected,.wl-segment button.active){background:#4a4f59;color:#f4f4f6}
+[data-phone-appearance="night"] .wl-app :is(.wl-title small,.wl-title p,.wl-switch-copy,.wl-switch svg:last-child,.wl-section-head>span:last-child:not(:first-child),.wl-event-row small,.wl-event-row svg,.wl-hint,.wl-empty p,.wl-event-main span,.wl-event-detail p,.wl-footnote,.wl-preview p,.wl-sheet label,.wl-form-group label,.wl-sheet h3,.wl-confirm p,.wl-archive-entry span,.wl-archive-entry svg,.wl-progress-current,.wl-progress-history p,.wl-time-caption){color:var(--wl-night-muted)}
+[data-phone-appearance="night"] .wl-app :is(.wl-top .wl-save,.wl-section-head button,.wl-sheet-head button,.wl-world-choice svg,.wl-date,.wl-event-main .wl-date,.wl-actions button,.wl-progress-history time){color:var(--wl-night-accent)}
+[data-phone-appearance="night"] .wl-app :is(.wl-switch-icon,.wl-empty-mark,.wl-avatar,.wl-pills span,.wl-archive-head button,.wl-progress-save,.wl-ai-entry,.wl-ai-note){background:#303a4c;color:var(--wl-night-accent);border-color:#46536b}
+[data-phone-appearance="night"] .wl-app .wl-archive-head .wl-archive-toggle{background:none;color:inherit}
+[data-phone-appearance="night"] .wl-app :is(.wl-event-detail,.wl-people-list button+button,.wl-knowledge+.wl-knowledge,.wl-preview div+div,.wl-form-group label+label,.wl-archive-head,.wl-progress-current,.wl-progress-history>div+div,.wl-bindings label+label,.wl-time-editor){border-color:var(--wl-night-line)}
+[data-phone-appearance="night"] .wl-app :is(.wl-sheet input,.wl-form-group input,.wl-form-group textarea,.wl-select,.wl-knowledge-extra select,.wl-knowledge-extra textarea,.wl-ai-direction,.wl-setting-note textarea){background:var(--wl-night-field);color:var(--wl-night-ink)}
+[data-phone-appearance="night"] .wl-app :is(.wl-text-card textarea,.wl-bindings label){color:var(--wl-night-ink)}
+[data-phone-appearance="night"] .wl-app :is(input,textarea)::placeholder{color:#9299a6}
+[data-phone-appearance="night"] .wl-app .wl-checkbox{border-color:#727b8c}
+[data-phone-appearance="night"] .wl-app .wl-checkbox.checked{background:#6e88ba;border-color:#6e88ba;color:#fff}
+[data-phone-appearance="night"] .wl-app .wl-primary{background:#dce1eb;color:#222733}
+[data-phone-appearance="night"] .wl-app .wl-confirm button{background:var(--wl-night-field);color:var(--wl-night-ink)}
+[data-phone-appearance="night"] .wl-app :is(.wl-confirm button:first-of-type,.wl-ai-error,.wl-danger,.wl-time-error){color:#f3a0a0}
+[data-phone-appearance="night"] .wl-app .wl-overlay{background:#0009}
+[data-phone-appearance="night"] .wl-app .wl-memory-notice{background:#343c4b;color:#fff}
+[data-phone-appearance="night"] .wl-app .wl-memory-notice button{color:#b9d1ff}
+[data-phone-appearance="night"] .wl-app .wl-time-row input{background:transparent;color:var(--wl-night-ink)}

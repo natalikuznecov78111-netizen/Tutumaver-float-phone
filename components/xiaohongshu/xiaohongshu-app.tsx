@@ -1,4 +1,6 @@
 "use client";
+import { isSupportingCharacter } from "@/lib/character-types";
+import {useConversationEntryRemoval} from "@/components/social/conversation-entry-removal";
 import {useSnapshotNavigation} from "@/lib/shared-snapshot-navigation";
 import {AppNotificationSetting} from "@/components/social/app-notifications";
 import { useGenerationFeedback } from "@/components/generation-feedback";
@@ -31,8 +33,6 @@ import {
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "@/lib/chat-asset-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
-import { incrementEventCounter } from "@/lib/memory-storage";
-import { maybeRunSummarization } from "@/lib/memory-summarizer";
 import { resolveUserIdentity } from "@/lib/settings-storage";
 import { Toggle } from "@/components/ui/form";
 import { CheckPhoneBilingualText } from "@/components/checkphone/checkphone-bilingual-text";
@@ -720,6 +720,8 @@ function CommentList({
 }
 
 export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = true, onIdle, onBusyChange }: XiaohongshuAppProps) {
+  const [pendingNoteShare, setPendingNoteShare] = useState<XiaohongshuNoteChatSharePayload | null>(null);
+  const noteShareDispatching = useRef(false);
   const [state, setState] = useState<XiaohongshuState>(() => loadXiaohongshuState());
   const [characters, setCharacters] = useState<Character[]>([]);
   const [selectedTab, setSelectedTab] = useState<XiaohongshuTabId>("home");
@@ -730,8 +732,6 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
   const [profileOpen, setProfileOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [pendingNoteShare, setPendingNoteShare] = useState<XiaohongshuNoteChatSharePayload | null>(null);
-  const noteShareDispatching = useRef(false);
   const [busy, setBusy] = useState<BusyState>("idle");
   const { onNotice, feedback: generationFeedback } = useGenerationFeedback(busy !== "idle" ? ({"npc-feed":"正在生成小红书内容…","character-activity":"正在生成角色动态与互动…","publish":"正在发布笔记…","npc-reaction":"正在生成网友反馈…","character-reaction":"正在生成角色反馈…","comment-reply":"正在生成评论回复…","mention-reply":"正在生成 @ 回复…","more-comments":"正在生成更多评论…","dm-reply":"正在生成私信回复…"} as Record<string,string>)[busy] : null, externalNotice, visible);
   const [error, setError] = useState("");
@@ -813,6 +813,8 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
       })
       .sort((a, b) => Date.parse(b.latest.createdAt) - Date.parse(a.latest.createdAt));
   }, [dmNotifications]);
+  const visibleDmThreads = dmThreads.filter(thread => !state.hiddenDmThreads?.[thread.id] || thread.latest.createdAt > state.hiddenDmThreads[thread.id]);
+  const dmRemoval=useConversationEntryRemoval(id=>setState(current=>saveXiaohongshuState({...current,hiddenDmThreads:{...current.hiddenDmThreads,[id]:new Date().toISOString()}})));
   const selectedDmThread = selectedDmThreadId ? dmThreads.find(thread => thread.id === selectedDmThreadId) ?? null : null;
   const selectedMessageNotifications = messagePanel
     ? state.notifications.filter(item => messagePanel === "engagement" ? item.type === "like" || item.type === "save" : item.type === messagePanel)
@@ -1058,11 +1060,10 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
         hasUnread = true;
         return { ...notice, unread: false };
       });
-      if (!hasUnread) return current;
-      return saveXiaohongshuState({
-        ...current,
-        notifications,
-      });
+      const hiddenDmThreads={...current.hiddenDmThreads};
+      const wasHidden=Boolean(hiddenDmThreads[thread.id]);delete hiddenDmThreads[thread.id];
+      if (!hasUnread&&!wasHidden) return current;
+      return saveXiaohongshuState({ ...current, notifications, hiddenDmThreads });
     });
   }
 
@@ -1159,17 +1160,13 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
     }
   }
 
-  function touchCharacterMemory(character: Character) {
-    incrementEventCounter(character.id);
-    maybeRunSummarization(character.id, character.name)
-      .catch(err => console.warn("[Xiaohongshu] Summarization check failed:", err));
-  }
 
   function recordCharacterThreadCommentEvents(
     character: Character,
     sourceNote: XiaohongshuNote,
     appliedNote: XiaohongshuNote,
     threadComments: XiaohongshuComment[],
+    memoryBatchId?:string,
   ) {
     threadComments
       .filter(comment =>
@@ -1188,6 +1185,7 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
           note: sourceNote,
           comment,
           targetComment,
+          memoryBatchId,
         });
       });
   }
@@ -1441,8 +1439,8 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
             liked: parsed.liked,
             saved: parsed.saved,
           });
-          recordCharacterThreadCommentEvents(character, note, result.note, result.threadComments);
-          touchCharacterMemory(character);
+          recordCharacterThreadCommentEvents(character, note, result.note, result.threadComments,result.mainComment.id);
+          
         }
         return nextNote;
       });
@@ -1453,8 +1451,8 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
           characterName: character.name,
           note: characterPost,
         });
-        recordCharacterThreadCommentEvents(character, characterPost, characterPost, characterPost.comments);
-        touchCharacterMemory(character);
+        recordCharacterThreadCommentEvents(character, characterPost, characterPost, characterPost.comments,characterPost.id);
+        
       }
       current = saveXiaohongshuState({
         ...current,
@@ -1698,8 +1696,8 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
             liked: reaction.liked,
             saved: reaction.saved,
           });
-          recordCharacterThreadCommentEvents(character, latestNote, applied.note, applied.threadComments);
-          touchCharacterMemory(character);
+          recordCharacterThreadCommentEvents(character, latestNote, applied.note, applied.threadComments,addedComment.id);
+          
         }
         if (reaction.followedAuthor) {
           const followerResult = addFollowersToState(nextAfterCharacter, [makeCharacterAccount(character)], latestNote);
@@ -1710,7 +1708,7 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
               characterName: character.name,
               userDisplayName: latestNote.authorName,
             });
-            touchCharacterMemory(character);
+            
           }
         }
         current = saveXiaohongshuState(nextAfterCharacter);
@@ -1866,7 +1864,7 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
         const latest=loadXiaohongshuState(),current=latest.notes.find(n=>n.id===noteId);if(!current)continue;
         const applied=mention?applyCharacterMentionReply(current,character,reaction,last.id):applyCharacterCommentReply(current,character,{...reaction,liked:"liked" in reaction&&reaction.liked===true,saved:"saved" in reaction&&reaction.saved===true,followedAuthor:"followedAuthor" in reaction&&reaction.followedAuthor===true},last.id);
         const added=findAddedCharacterComment(current,applied.note,character);
-        if(added){recordXiaohongshuReplyEvent({characterId:character.id,characterName:character.name,note:current,comment:added,targetComment:last});recordCharacterThreadCommentEvents(character,current,applied.note,applied.threadComments);touchCharacterMemory(character);}
+        if(added){recordXiaohongshuReplyEvent({characterId:character.id,characterName:character.name,note:current,comment:added,targetComment:last});recordCharacterThreadCommentEvents(character,current,applied.note,applied.threadComments,added.id);}
         const groupIds=new Set(group.map(c=>c.id));
         const updated={...applied.note,comments:applied.note.comments.map(c=>{if(!groupIds.has(c.id))return c;const rest=(c.pendingCharacterIds||[]).filter(id=>id!==characterId);return {...c,pendingCharacterIds:rest,pendingReply:rest.length>0||c.npcReplyPending===true};})};
         setState(saveXiaohongshuState({...latest,notes:latest.notes.map(n=>n.id===noteId?updated:n),notifications:[...applied.notifications,...latest.notifications]}));
@@ -2412,7 +2410,6 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
           onNotice?.(error instanceof Error ? error.message : "分享失败");
         }
       }}/> }
-
       {selectedTab !== "profile" && !selectedNote && !selectedDmThread ? (
         <header className="cp-xhs-appbar xhs-appbar">
           <button
@@ -2492,7 +2489,7 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
         />
       ) : null}
 
-      <main className="cp-xhs-body">
+      <main className="cp-xhs-body">{dmRemoval.dialog}
         {selectedDmThread ? (
           <div className="cp-xhs-thread-screen xhs-dm-thread-screen">
             <header className="cp-xhs-thread-appbar">
@@ -2507,8 +2504,8 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
                 />
                 <strong>{selectedDmThread.actorName}</strong>
               </div>
-              <button type="button" className="cp-xhs-thread-nav-button" aria-label="更多">
-                <MoreHorizontal size={27} strokeWidth={2.4} />
+              <button type="button" className="cp-xhs-thread-nav-button" aria-label="清除聊天记录" onClick={()=>{if(!window.confirm("清除这个会话的全部消息？"))return;const ids=new Set(selectedDmThread.notifications.map(n=>n.id));setState(current=>saveXiaohongshuState({...current,notifications:current.notifications.filter(n=>!ids.has(n.id))}));setSelectedDmThreadId(null);}}>
+                <Trash2 size={22} strokeWidth={2} />
               </button>
             </header>
 
@@ -2896,12 +2893,12 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
               </div>
               <div className="xhs-message-section-title">
                 <strong>私信</strong>
-                {dmThreads.length > 0 ? <span>{dmThreads.length} 个对话</span> : null}
+                {visibleDmThreads.length > 0 ? <span>{visibleDmThreads.length} 个对话</span> : null}
               </div>
               <div className="cp-xhs-thread-list">
-                {dmThreads.length === 0 ? <div className="cp-xhs-mini-empty">暂无私信</div> : null}
-                {dmThreads.map((thread, index) => (
-                  <button key={thread.id} type="button" className="cp-xhs-thread-card" onClick={() => handleOpenDmThread(thread)}>
+                {visibleDmThreads.length === 0 ? <div className="cp-xhs-mini-empty">暂无私信</div> : null}
+                {visibleDmThreads.map((thread, index) => (
+                  <button key={thread.id} type="button" className="cp-xhs-thread-card" {...dmRemoval.bind(thread.id,()=>handleOpenDmThread(thread))}>
                     <XhsAvatar
                       className={`cp-xhs-thread-avatar cp-xhs-thread-avatar--tone-${(index % 6) + 1}`}
                       src={getNotificationAvatar(thread.actorName, thread.id)}
@@ -2919,7 +2916,7 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
                     </div>
                   </button>
                 ))}
-              </div>
+              {dmThreads.some(t=>!visibleDmThreads.some(v=>v.id===t.id))&&<details style={{padding:'10px 12px'}}><summary>已隐藏的私信</summary>{dmThreads.filter(t=>!visibleDmThreads.some(v=>v.id===t.id)).map(t=><button key={t.id} type="button" className="cp-xhs-thread-card" onClick={()=>handleOpenDmThread(t)}>{t.actorName}</button>)}</details>}</div>
             </section>
             )
           ) : null}
@@ -3226,30 +3223,22 @@ export function XiaohongshuApp({ onClose, onNotice: externalNotice, visible = tr
               <div className="xhs-profile-edit-field">
                 <span className="xhs-profile-edit-section-title">PARTICIPANTS <em>参与角色</em></span>
                 <div className="xhs-settings-edit-participants">
-                  {characters.length === 0 ? (
-                    <span className="xhs-settings-edit-participants-empty">暂无角色</span>
-                  ) : (
-                    characters.map((character) => {
-                      const selected = settingsDraft.participantCharacterIds.includes(character.id);
-                      return (
-                        <button
-                          key={character.id}
-                          type="button"
-                          className={selected ? "is-selected" : ""}
-                          onClick={() => setSettingsDraft(prev => ({
-                            ...prev,
-                            participantCharacterIds: selected
-                              ? prev.participantCharacterIds.filter(id => id !== character.id)
-                              : [...prev.participantCharacterIds, character.id],
-                          }))}
-                        >
-                          <span>{character.avatar ? <img src={character.avatar} alt="" /> : character.name.slice(0, 1)}</span>
-                          <em>{character.name}</em>
-                        </button>
-                      );
-                    })
-                  )}
+                  {!characters.length&&<span className="xhs-settings-edit-participants-empty">暂无角色</span>}
+                  {characters.filter(c=>!isSupportingCharacter(c)).map(character=>{
+                    const selected=settingsDraft.participantCharacterIds.includes(character.id);
+                    return <button key={character.id} type="button" className={selected?"is-selected":""} aria-pressed={selected} onClick={()=>setSettingsDraft(prev=>({...prev,participantCharacterIds:selected?prev.participantCharacterIds.filter(id=>id!==character.id):[...prev.participantCharacterIds,character.id]}))}>
+                      <span>{character.avatar?<img src={character.avatar} alt=""/>:character.name.slice(0,1)}</span><em>{character.name}</em>
+                    </button>;
+                  })}
                 </div>
+                {characters.some(isSupportingCharacter)&&<details><summary className="xhs-npc-fold">NPC（配角）</summary><div className="xhs-settings-edit-participants">
+                  {characters.filter(isSupportingCharacter).map(character=>{
+                    const selected=settingsDraft.participantCharacterIds.includes(character.id);
+                    return <button key={character.id} type="button" className={selected?"is-selected":""} aria-pressed={selected} onClick={()=>setSettingsDraft(prev=>({...prev,participantCharacterIds:selected?prev.participantCharacterIds.filter(id=>id!==character.id):[...prev.participantCharacterIds,character.id]}))}>
+                      <span>{character.avatar?<img src={character.avatar} alt=""/>:character.name.slice(0,1)}</span><em>{character.name}</em>
+                    </button>;
+                  })}
+                </div></details>}
               </div>
 
               <div className="xhs-profile-edit-field">

@@ -32,7 +32,7 @@ const commentsFrom = (value: unknown): TwitterWorldComment[] => Array.isArray(va
   return original ? [{ name: asText(row.name, 40) || "路人", handle: asText(row.handle, 35), original, translated: asText(row.translated, 300), replyToId: asText(row.replyToId, 160) || undefined }] : [];
 }) : [];
 
-async function ask(instruction: string, images: Array<{postId:string;url:string}> = []): Promise<Record<string, unknown>> {
+async function ask(instruction: string, images: Array<{postId:string;url:string}> = [], mode:"npc"|"none" = "npc"): Promise<Record<string, unknown>> {
   const configs = loadApiConfigs();
   const selectedId = resolveBinding(loadBindingConfig(), undefined, "twitter").apiConfigId;
   const config = selectedId ? configs.find(row => row.id === selectedId) : configs.find(row => row.apiKey?.trim()) || configs[0];
@@ -43,7 +43,7 @@ async function ask(instruction: string, images: Array<{postId:string;url:string}
   const raw = await sendLLMRequest(config, preset, [
     { role: "system", content: instruction },
     { role: "user", content: images.length ? [{ type: "text", text: "现在生成。以下图片按所属帖子ID分组，只输出 JSON。" }, ...images.flatMap(image => [{ type: "text" as const, text: `帖子ID ${image.postId} 的配图` }, { type: "image_url" as const, image_url: { url: image.url } }])] : "现在生成。只输出 JSON。" },
-  ], [], undefined, { appId: "twitter", appTags: ["twitter", "world"], skipOutputRegex: true, skipWorldline: true });
+  ], [], undefined, {  appId: "twitter", appTags: ["twitter", "world"], skipOutputRegex: true, skipWorldline: true });
   return jsonObject(raw);
 }
 
@@ -112,7 +112,7 @@ export async function generateTwitterWorldBatch(state: TwitterState, hint: strin
 
 export async function generateTwitterTrends(state: TwitterState): Promise<string[]> {
   const range=contentQuantity("xTrends");
-  const row = await ask((`按纯虚构世界的公开背景生成 ${quantityPrompt(range)} 条中文热门话题标题。背景：${publicWorld(state, 1600) || "现代虚构世界的日常"}。不区分世界或地区。可以部分或全部与背景事件无关，不必每条映射世界线。可涉及生活、娱乐、校园、游戏、情感、都市传闻；标题用中文，不必翻译贴文中的标签。禁止假称掌握现实实时新闻、私密关系、人物副账号身份。只输出 JSON：{"trends":["话题一","话题二","话题三","话题四","话题五"]}。`) + contentPrompt('twitter.trends'));
+  const row = await ask((`按纯虚构世界的公开背景生成 ${quantityPrompt(range)} 条中文热门话题标题。背景：${publicWorld(state, 1600) || "现代虚构世界的日常"}。不区分世界或地区。可以部分或全部与背景事件无关，不必每条映射世界线。可涉及生活、娱乐、校园、游戏、情感、都市传闻；标题用中文，不必翻译贴文中的标签。禁止假称掌握现实实时新闻、私密关系、人物副账号身份。只输出 JSON：{"trends":["话题一","话题二","话题三","话题四","话题五"]}。`) + contentPrompt('twitter.trends'), [], "none");
   const labels = Array.isArray(row.trends) ? row.trends.map(item => asText(typeof item === "object" && item !== null ? (item as Record<string, unknown>).label : item, 64)).filter(label=>/[\u3400-\u9fff]/.test(label)) : [];
   const valid=[...new Set(labels)].slice(0,range.max??undefined);
   if (!valid.length) throw new Error("这次没有生成有效热门话题。");
@@ -169,7 +169,7 @@ export async function generateTwitterComments(state: TwitterState, post: Twitter
   const row = await ask((request + `\n整帖已有内容（按实际回复关系排列，isAuthor 是作者追评）：${JSON.stringify(discussion)}。主帖图片描述：${post.imageDescription || "无"}。${post.media ? `附件为${post.media.kind === "gif" ? "GIF" : "实况"}，${post.media.duration.toFixed(1)}秒，附图是按左到右、上到下排列的时间顺序抽帧，只能依据实际可见画面，不推测声音。` : ""}阅读主帖、全部追评和已有讨论后再生成；主帖下可谈原主题也可谈追评，追评下只针对对应追评。不要装作作者尚未更新已经发布的内容，不得编造尚未发布的下一次测评。允许问下一道是什么。参考附图但图片中不可确认的细节不要编造。每条返回 replyToId，只能填主帖ID ${post.id} 或以上已有评论ID；回复位置要自然混合。不可替用户发言。`) + contentPrompt('twitter.comments') + contentLanguageRule('twitter'), images);
   const comments = commentsFrom(row.comments).slice(0,range.max??undefined);
   if (!comments.length) throw new Error("本次没有生成评论，请重试。");
-  assertContentLanguage(comments.map(c=>c.original),'twitter');return comments;
+  return comments.filter(c=>{try{assertContentLanguage([c.original],'twitter');return true;}catch{return false;}});
 }
 
 /** 社群内专属角色只读取本平台人设，不拥有小手机的私密跨 APP 记忆。 */

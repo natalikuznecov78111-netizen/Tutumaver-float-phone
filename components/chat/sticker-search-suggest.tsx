@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { STICKER_PACKS } from "@/lib/sticker-data";
-import { loadStickerPacksForCharacters, resolvePackStickerMap } from "@/lib/custom-sticker-storage";
+import { loadStickerPacksForUser, resolvePackStickerMap } from "@/lib/custom-sticker-storage";
 
 export type StickerSearchItem = {
   key: string;
@@ -22,6 +22,7 @@ type StickerSearchSuggestProps = {
   query: string;
   /** 会话相关的角色 id（单聊=[contactId]，群聊=participantIds） */
   characterIds: string[];
+  userIdentityId?: string;
   /** 发送：与 ChatTextInputBar 的 onSendSticker 一致（name, url?） */
   onSend: (name: string, url?: string) => void;
   /** 关闭联想（发送后 / ESC / 失焦由父组件控制，这里只负责发送后收起） */
@@ -31,7 +32,7 @@ type StickerSearchSuggestProps = {
 const DEBOUNCE_MS = 300;
 const MAX_RESULTS = 12;
 
-export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: StickerSearchSuggestProps) {
+export function StickerSearchSuggest({ query, characterIds, userIdentityId, onSend, onClose }: StickerSearchSuggestProps) {
   // ── 防抖：输入停止 300ms 后再匹配 ──
   const [debouncedQuery, setDebouncedQuery] = useState("");
   useEffect(() => {
@@ -46,7 +47,7 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
     const seq = ++loadSeqRef.current;
     let cancelled = false;
     (async () => {
-      const packs = loadStickerPacksForCharacters(characterIds).filter((pack) => pack.stickers.length > 0);
+      const packs = loadStickerPacksForUser(characterIds, userIdentityId).filter((pack) => pack.stickers.length > 0);
       const urlByName: Record<string, string> = {};
       for (const pack of packs) {
         const map = await resolvePackStickerMap(pack);
@@ -68,7 +69,7 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
       // 只清理最后一次加载，避免竞态时旧结果覆盖新结果
       if (loadSeqRef.current === seq) setCustomItems([]);
     };
-  }, [characterIds]);
+  }, [characterIds, userIdentityId]);
 
   // ── 内置表情包（emoji 兜底） ──
   const builtinItems = useMemo<StickerSearchItem[]>(
